@@ -424,9 +424,10 @@ while True:
     publish_status(proxlb_data, _run_started)
     for _action in proxlb_data.storage_actions:
         if _action.status in ("done", "failed"):
+            _details = {"error": _action.error} if _action.status == "failed" and _action.error else {}
             ControlState.event("storage", f"{_action.action} {_action.guest} {_action.volume} "
                                           f"{_action.source_storage} -> {_action.target_node}:{_action.target_storage}: "
-                                          f"{_action.status}", status=_action.status)
+                                          f"{_action.status}", status=_action.status, **_details)
 
     # Validate if the JSON output should be
     # printed to stdout

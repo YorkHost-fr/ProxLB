@@ -200,6 +200,7 @@ class ProxLbData(BaseModel):
         size: int = 0
         reason: str = ""
         status: str = "planned"          # planned | done | failed | skipped
+        error: str = ""                  # real Proxmox error when status is failed
 
     class Pool(BaseModel):
         name: str

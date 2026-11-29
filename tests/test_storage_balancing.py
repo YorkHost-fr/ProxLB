@@ -10,7 +10,7 @@ from typing import Any, Optional
 from unittest.mock import MagicMock
 
 from proxlb.models.storages import Storages
-from proxlb.models.storage_balancing import StorageBalancing
+from proxlb.models.storage_balancing import StorageBalancing, clean_error
 from proxlb.utils.config_parser import Config
 from proxlb.utils.proxlb_data import ProxLbData
 from tests.utils import MINIMAL_DATA, create_guest, create_node
@@ -294,6 +294,49 @@ def test_execute_disk_moves_reports_failure() -> None:
     api.nodes.return_value.tasks.return_value.status.get.return_value = {"status": "stopped", "exitstatus": "no space"}
     assert StorageBalancing.execute_disk_moves(api, data, poll_interval=0) is False
     assert data.storage_actions[0].status == "failed"
+    assert data.storage_actions[0].error == "no space"
+
+
+def test_execute_disk_moves_failure_keeps_log_error_lines() -> None:
+    full = _storage("pve1::local-lvm", 100, 95)
+    other = _storage("pve1::data", 1000, 0)
+    data = _data([full, other], [_vm("vm1", "pve1", [("scsi0", "local-lvm", 40)])])
+    StorageBalancing.plan(data)
+    api = MagicMock()
+    api.nodes.return_value.qemu.return_value.move_disk.post.return_value = "UPID:x"
+    tasks = api.nodes.return_value.tasks.return_value
+    tasks.status.get.return_value = {"status": "stopped", "exitstatus": "storage migration failed"}
+    tasks.log.get.return_value = [{"n": 1, "t": "create full clone"}, {"n": 2, "t": "Error: cannot move tpmstate0 online"}]
+    assert StorageBalancing.execute_disk_moves(api, data, poll_interval=0) is False
+    assert data.storage_actions[0].error == "storage migration failed | Error: cannot move tpmstate0 online"
+
+
+def test_execute_disk_moves_start_failure_reports_error() -> None:
+    full = _storage("pve1::local-lvm", 100, 95)
+    other = _storage("pve1::data", 1000, 0)
+    data = _data([full, other], [_vm("vm1", "pve1", [("scsi0", "local-lvm", 40)])])
+    StorageBalancing.plan(data)
+    api = MagicMock()
+    api.nodes.return_value.qemu.return_value.move_disk.post.side_effect = Exception("500: VM is locked (backup)")
+    assert StorageBalancing.execute_disk_moves(api, data, poll_interval=0) is False
+    assert data.storage_actions[0].error == "500: VM is locked (backup)"
+
+
+def test_execute_fstrim_failure_reports_error() -> None:
+    action = ProxLbData.StorageAction(action="fstrim", guest="w", guest_id=1, guest_type=Config.GuestType.Vm,
+                                      node="pve1", target_node="pve1", source_storage="pve1::local")
+    api = MagicMock()
+    api.nodes.return_value.qemu.return_value.agent.fstrim.post.side_effect = Exception(
+        "500 Internal Server Error: QEMU guest agent is not running")
+    StorageBalancing.execute_fstrim(api, [action])
+    assert action.status == "failed"
+    assert action.error == "500 Internal Server Error: QEMU guest agent is not running"
+
+
+def test_clean_error_truncates_and_redacts() -> None:
+    text = clean_error("boom\nPVEAPIToken=root@pam!x=abcdef-123 " + "x" * 400)
+    assert "abcdef" not in text and "\n" not in text
+    assert len(text) == 300 and text.endswith("...")
 
 
 # ---------------------------------------------------------------------- #
