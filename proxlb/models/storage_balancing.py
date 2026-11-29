@@ -18,9 +18,9 @@ __copyright__ = "Copyright (C) 2026 YorkHost"
 __license__ = "GPL-3.0"
 
 
+import re
 import time
 from typing import Any, Optional
-import re
 from proxlb.models.storages import PROBLEM_STATUSES, Storages
 from proxlb.utils.config_parser import Config
 from proxlb.utils.helper import Helper
@@ -62,6 +62,19 @@ def failed_recently(guest_id: int, volume: str, source_storage: str, now: Option
     if (now if now is not None else time.time()) - at >= FAILED_MOVE_COOLDOWN:
         return None
     return at
+
+
+ERROR_MAX_LEN = 300
+_SECRET_RE = re.compile(r"(PVEAPIToken=|PVEAuthCookie=|CSRFPreventionToken:?\s*|ticket=|password=|token=)\S+", re.I)
+
+
+def clean_error(error: object) -> str:
+    """Single-line, secret-free, truncated error text for events and status."""
+    text = " ".join(str(error).split())
+    text = _SECRET_RE.sub(lambda m: m.group(1) + "***", text)
+    if len(text) > ERROR_MAX_LEN:
+        text = text[:ERROR_MAX_LEN - 3] + "..."
+    return text
 
 
 def record_failed_move(action: ProxLbData.StorageAction, now: Optional[float] = None) -> None:
@@ -235,6 +248,7 @@ class StorageBalancing:
                 else:
                     logger.warning(f"Storage: fstrim in VM {action.guest} failed: {exc}")
                     action.status = "failed"
+                    action.error = clean_error(exc)
 
         Helper.parallel_map(trim, actions, workers)
 
@@ -695,6 +709,8 @@ class StorageBalancing:
                     logger.info(f"Storage: moved {action.guest} {action.volume} to {action.target_storage}.")
                 else:
                     action.status = "failed"
+                    action.error = ("task still running after max_move_time" if state == "running"
+                                    else StorageBalancing._task_error(proxmox_api, action.node, upid))
                     record_failed_move(action)
                     ok = False
                     reason = "timed out" if state == "running" else "failed"
@@ -723,6 +739,7 @@ class StorageBalancing:
             return str(upid) if upid else None
         except Exception as exc:
             action.status = "failed"
+            action.error = clean_error(exc)
             logger.critical(f"Storage: could not start disk move of {action.guest} {action.volume}: {exc}")
             return None
 
@@ -737,6 +754,28 @@ class StorageBalancing:
         if task.get("status") != "stopped":
             return "running"
         return "ok" if task.get("exitstatus") == "OK" else "failed"
+
+    @staticmethod
+    def _task_error(proxmox_api: ProxmoxApi, node: str, upid: str) -> str:
+        """Real reason of a failed Proxmox task: its exit status plus the last error lines of its log."""
+        parts: list[str] = []
+        try:
+            exitstatus = proxmox_api.nodes(node).tasks(upid).status.get().get("exitstatus")
+            if isinstance(exitstatus, str) and exitstatus and exitstatus != "OK":
+                parts.append(exitstatus)
+        except Exception as exc:
+            logger.debug(f"Storage: could not read exit status of task {upid}: {exc}")
+        try:
+            lines = proxmox_api.nodes(node).tasks(upid).log.get(start=0, limit=500)
+            if isinstance(lines, list):
+                texts = [str(entry.get("t", "")) for entry in lines if isinstance(entry, dict)]
+                errors = [t for t in texts if re.search(r"error|fail|cannot|unable|denied", t, re.I)]
+                for line in errors[-2:]:
+                    if line not in parts:
+                        parts.append(line)
+        except Exception as exc:
+            logger.debug(f"Storage: could not read log of task {upid}: {exc}")
+        return clean_error(" | ".join(parts)) if parts else "task failed (no detail in the Proxmox task log)"
 
     @staticmethod
     def migration_guest_names(proxlb_data: ProxLbData) -> list[str]:
