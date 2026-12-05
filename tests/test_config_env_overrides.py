@@ -51,3 +51,12 @@ def test_env_instance_identity() -> None:
     assert "no_target_nodes" not in out["proxmox_cluster"]
     cfg = Config(proxmox_api=Config.ProxmoxAPI(hosts=["h"], user="u"), **{k: v for k, v in out.items() if k != "proxmox_api"})
     assert cfg.proxmox_cluster.cpu_vendor == Config.ProxmoxCluster.CpuVendor.Amd
+
+
+def test_env_parallel_jobs() -> None:
+    out = ConfigParser.apply_env_overrides({"balancing": {"parallel": False, "parallel_jobs": 1}}, {"PROXLB_PARALLEL_JOBS": "2"})
+    cfg = Config(proxmox_api=Config.ProxmoxAPI(hosts=["h"], user="u"), **{k: v for k, v in out.items() if k != "proxmox_api"})
+    assert cfg.balancing.parallel is True and cfg.balancing.parallel_jobs == 2
+    assert cfg.storage_balancing.parallel_moves == 2
+    for bad in ("", "0", "abc", "-1"):
+        assert ConfigParser.apply_env_overrides({}, {"PROXLB_PARALLEL_JOBS": bad}) == {}

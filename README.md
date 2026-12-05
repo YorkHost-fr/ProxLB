@@ -356,6 +356,7 @@ The following options can be set in the configuration file `proxlb.yaml`:
 |  | pools |  | pools: { dev: { type: affinity }, de-nbg01-db: { type: anti-affinity }} | `Dict` | A dict of pool names and their type for creating affinity/anti-affinity rules |
 | *Environment* | `PROXLB_ENV_FILE` |  | /secrets/.env | `Str` | Optional dotenv file read for the `PROXLB_*` variables below (real environment variables win). |
 |  | `PROXLB_CPU_VENDOR` |  |  | `Str` | Sets `proxmox_cluster.cpu_vendor` (instance identity set by the deployment). |
+|  | `PROXLB_PARALLEL_JOBS` |  |  | `Int` | Concurrent migrations and disk moves (`balancing.parallel`/`parallel_jobs`, `storage_balancing.parallel_moves`). |
 |  | `PROXLB_IGNORE_NODES` / `PROXLB_NO_TARGET_NODES` / `PROXLB_NO_TARGET_STORAGES` |  |  | `Str` | Comma separated entries added to the matching lists of the configuration file. |
 |  | `PROXLB_API_HOSTS` / `PROXLB_API_USER` / `PROXLB_API_PASS` / `PROXLB_API_TOKEN_ID` / `PROXLB_API_TOKEN_SECRET` |  |  | `Str` | Override the `proxmox_api` hosts (comma separated) and credentials, so secrets stay out of the config file. |
 |  | `PROXLB_CONTROL_TOKEN` |  |  | `Str` | Bearer token of the control endpoint. |

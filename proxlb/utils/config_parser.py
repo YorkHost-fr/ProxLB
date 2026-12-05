@@ -591,6 +591,17 @@ class ConfigParser:
             cluster["cpu_vendor"] = vendor
             data["proxmox_cluster"] = cluster
             logger.debug("proxmox_cluster.cpu_vendor set from environment variable PROXLB_CPU_VENDOR.")
+        # Concurrent migrations (and disk moves), set by the deployment.
+        jobs = env.get("PROXLB_PARALLEL_JOBS", "").strip()
+        if jobs.isdigit() and int(jobs) >= 1:
+            balancing = dict(data.get("balancing") or {})
+            balancing["parallel"] = int(jobs) > 1
+            balancing["parallel_jobs"] = int(jobs)
+            data["balancing"] = balancing
+            storage = dict(data.get("storage_balancing") or {})
+            storage["parallel_moves"] = int(jobs)
+            data["storage_balancing"] = storage
+            logger.debug(f"balancing.parallel_jobs / storage_balancing.parallel_moves set to {jobs} from PROXLB_PARALLEL_JOBS.")
         for variable, (section, key) in ConfigParser.ENV_LIST_ADDITIONS.items():
             items = [v.strip() for v in env.get(variable, "").split(",") if v.strip()]
             if not items:
