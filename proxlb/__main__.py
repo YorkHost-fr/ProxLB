@@ -111,6 +111,8 @@ def publish_config() -> None:
             "solver": proxlb_config.solver.enable,
             "method": str(proxlb_config.balancing.method),
             "mode": str(proxlb_config.balancing.mode),
+            "parallel_jobs": proxlb_config.balancing.parallel_jobs if proxlb_config.balancing.parallel else 1,
+            "max_migrations_per_run": proxlb_config.balancing.max_migrations_per_run,
         },
     )
 
