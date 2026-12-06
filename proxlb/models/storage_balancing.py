@@ -359,6 +359,11 @@ class StorageBalancing:
         config = StorageBalancing._config(proxlb_data)
         if guest.type != GuestType.Vm:
             return None
+        if volume.key == "tpmstate0":
+            # Balanced guests are running, and qemu-server refuses to move the
+            # TPM state of a running VM ("cannot move TPM state while VM is
+            # running"): only a migration (or a stopped VM) moves it.
+            return None
         if failed_recently(guest.id, volume.key, source.key):
             logger.info(f"Storage: not retrying the move of {guest.name} {volume.key} from {source.key} "
                         "(failed less than 24 h ago).")
@@ -622,7 +627,9 @@ class StorageBalancing:
                 is_vm = res.get("type") == "qemu"
 
                 action: Optional[ProxLbData.StorageAction] = None
-                if is_vm or not running:
+                # qemu-server: "cannot move TPM state while VM is running".
+                tpm_running = is_vm and running and key == "tpmstate0"
+                if (is_vm or not running) and not tpm_running:
                     if not is_vm and key.startswith("unused"):
                         block(volid, "unused container volume: remove it by hand")
                         continue
@@ -643,7 +650,10 @@ class StorageBalancing:
                         guest.move_reason = "drain"
                         busy.add(vmid)
                 if action is None:
-                    if running and not is_vm:
+                    if tpm_running:
+                        block(volid, "TPM state of a running VM: Proxmox only moves it with the VM stopped "
+                                     "(or by migrating the VM)")
+                    elif running and not is_vm:
                         block(volid, "running container: stop it (or allow 'ct' in balance_types) to move it")
                     else:
                         block(volid, "no destination with enough room in this run")

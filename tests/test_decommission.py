@@ -267,9 +267,9 @@ def test_plan_drain_does_not_retry_a_failed_move_for_24h() -> None:
     data = _drain_data()
     rows = [{"volid": "old:vm-200-disk-0", "vmid": 200, "content": "images", "size": 10 * GIB}]
     resources = [{"vmid": 200, "node": "hot", "type": "qemu", "status": "running"}]  # no name in resources
-    configs = {200: {"tpmstate0": "old:vm-200-disk-0,size=4M"}}
+    configs = {200: {"efidisk0": "old:vm-200-disk-0,size=4M"}}
     first = StorageBalancing.plan_drain(_drain_api(rows, resources, configs), data)
-    assert [(a.guest, a.volume) for a in first] == [("web", "tpmstate0")]  # ProxLB's name, not the id
+    assert [(a.guest, a.volume) for a in first] == [("web", "efidisk0")]  # ProxLB's name, not the id
     sb.record_failed_move(first[0])
 
     data = _drain_data()
@@ -279,7 +279,25 @@ def test_plan_drain_does_not_retry_a_failed_move_for_24h() -> None:
 
     # After the cooldown the move is planned again.
     import time
-    key = sb._move_key(200, "tpmstate0", "hot::old")
+    key = sb._move_key(200, "efidisk0", "hot::old")
     sb._failed_moves[key] = time.time() - sb.FAILED_MOVE_COOLDOWN - 1
     data = _drain_data()
     assert len(StorageBalancing.plan_drain(_drain_api(rows, resources, configs), data)) == 1
+
+
+def test_plan_drain_never_moves_tpm_state_of_a_running_vm() -> None:
+    # qemu-server: "cannot move TPM state while VM is running". The running VM
+    # is migrated instead when its storage is local; a stopped one is moved.
+    data = _drain_data()
+    rows = [{"volid": "old:vm-200-disk-0", "vmid": 200, "content": "images", "size": GIB}]
+    configs = {200: {"tpmstate0": "old:vm-200-disk-0,size=4M"}}
+    running = [{"vmid": 200, "node": "hot", "type": "qemu", "status": "running", "name": "web"}]
+    actions = StorageBalancing.plan_drain(_drain_api(rows, running, configs), data)
+    assert all(a.action != "move_disk" for a in actions), actions
+    if not actions:
+        assert any("TPM state" in b for b in data.storages["hot::old"].drain_blocked)
+
+    data = _drain_data()
+    stopped = [{"vmid": 200, "node": "hot", "type": "qemu", "status": "stopped", "name": "web"}]
+    actions = StorageBalancing.plan_drain(_drain_api(rows, stopped, configs), data)
+    assert [(a.action, a.volume) for a in actions] == [("move_disk", "tpmstate0")]
