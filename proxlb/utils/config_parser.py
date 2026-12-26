@@ -147,7 +147,13 @@ class Config(BaseModel):
         balance_larger_guests_first: bool = False
         balance_types: list["Config.GuestType"] = []
         balanciness: int = 10
+        # A guest is only migrated to a node whose CPU offers the instructions of
+        # its CPU type (e.g. no x86-64-v3 guest on a node without AVX2).
+        cpu_compat_guard: bool = True
         cpu_overcommit: float = 2.0
+        # Highest CPU usage (hourly average of the node plus the guest) a target
+        # node may reach, whatever the balancing method (None = disabled).
+        cpu_target_max_percent: Optional[float] = Field(default=None, gt=0, le=100)
         cpu_threshold: Optional[int] = None
         enable: bool = False
         enforce_affinity: bool = False
@@ -602,6 +608,15 @@ class ConfigParser:
             storage["parallel_moves"] = int(jobs)
             data["storage_balancing"] = storage
             logger.debug(f"balancing.parallel_jobs / storage_balancing.parallel_moves set to {jobs} from PROXLB_PARALLEL_JOBS.")
+        # CPU ceiling of the target nodes: default set by the deployment, a
+        # value written in the configuration file takes precedence.
+        ceiling = env.get("PROXLB_CPU_TARGET_MAX_PERCENT", "").strip()
+        if ceiling:
+            balancing = dict(data.get("balancing") or {})
+            if "cpu_target_max_percent" not in balancing:
+                balancing["cpu_target_max_percent"] = ceiling
+                data["balancing"] = balancing
+                logger.debug(f"balancing.cpu_target_max_percent set to {ceiling} from PROXLB_CPU_TARGET_MAX_PERCENT.")
         for variable, (section, key) in ConfigParser.ENV_LIST_ADDITIONS.items():
             items = [v.strip() for v in env.get(variable, "").split(",") if v.strip()]
             if not items:

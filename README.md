@@ -343,6 +343,8 @@ The following options can be set in the configuration file `proxlb.yaml`:
 |  | max_node_inflow |  | 1 | `Int` | Maximum number of guests planned onto a single node per run (maintenance evacuations excepted). |
 |  | max_migrations_per_run |  |  | `Int` | Maximum number of migrations planned by the resource balancer per run; the rest is left for the next run. (Optional) |
 |  | memory_target_max_percent |  |  | `Float` | Highest RAM usage a target node may reach with the migrated guest, e.g. `93` on clusters run close to full RAM (swap, KSM sharing lost by a migrated guest). (Optional) |
+|  | cpu_target_max_percent |  |  | `Float` | Highest CPU usage (hourly average of the node plus the guest) a target node may reach, whatever the balancing method, e.g. `80`. Without it, the `memory` method can fill a node with free RAM but a saturated CPU. Ignored by maintenance evacuations; a storage already full may exceed it as a last resort. Default from `PROXLB_CPU_TARGET_MAX_PERCENT`. (Optional) |
+|  | cpu_compat_guard |  | True | `Bool` | Never target a node lacking instructions required by the CPU type of the VM (e.g. `x86-64-v3` without AVX2). Needs `proxmox_cluster.cpu_vendor`, which reads the CPU of the nodes. |
 |  | max_job_validation |  | 1800 | `Int` | How long a job validation may take in seconds. (default: 1800) |
 |  | balanciness |  | 10 | `Int` | The maximum delta of resource usage between node with highest and lowest usage. |
 |  | memory_threshold |  | 75 | `Int` | The maximum threshold (in percent) that needs to be hit to perform balancing actions. (Optional) |

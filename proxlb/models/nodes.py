@@ -45,6 +45,8 @@ class Nodes:
     """
     # CPU model of each node (read once: it does not change while ProxLB runs).
     cpu_models: Dict[str, str] = {}
+    # CPU flags of each node, read together with the model.
+    cpu_flags: Dict[str, frozenset[str]] = {}
     # Nodes managed by this instance so far (None before the first run).
     known_managed: Optional[set[str]] = None
     # Nodes already reported with an unknown CPU.
@@ -79,7 +81,9 @@ class Nodes:
 
         def model(node: str) -> str:
             try:
-                return str(proxmox_api.nodes(node).status.get().get("cpuinfo", {}).get("model", ""))
+                cpuinfo = proxmox_api.nodes(node).status.get().get("cpuinfo", {})
+                Nodes.cpu_flags[node] = frozenset(str(cpuinfo.get("flags") or "").split())
+                return str(cpuinfo.get("model", ""))
             except Exception as exc:
                 logger.warning(f"Node: could not read the CPU model of {node}: {exc}")
                 return ""
@@ -172,9 +176,11 @@ class Nodes:
             fetch, [node["node"] for node in online_nodes], proxlb_config.proxmox_api.parallel_requests)
 
         for node, (pve_version, node_rrd) in zip(online_nodes, fetched):
-            cpu_used = node["cpu"] * node["maxcpu"]
-            # node["cpu"] is a utilization fraction (0.0–1.0)
-            cpu_free = (node["maxcpu"]) - (node["cpu"] * node["maxcpu"])
+            # node["cpu"] is a utilization fraction (0.0–1.0) of the last few
+            # seconds: a momentary dip or peak must not decide where guests go,
+            # so the hourly average is used whenever the RRD history provides it.
+            cpu_used = Nodes.get_node_cpu_average(node_rrd, node["cpu"]) * node["maxcpu"]
+            cpu_free = node["maxcpu"] - cpu_used
             disk_free = node["maxdisk"] - node["disk"]
             disk_used = node["disk"]
             memory_used = node["mem"]
@@ -241,6 +247,7 @@ class Nodes:
             # Decommissioning / exceptions: never a target any more.
             nodes[node["node"]].drain = node["node"] in proxlb_config.decommission.nodes
             nodes[node["node"]].no_target = node["node"] in proxlb_config.proxmox_cluster.no_target_nodes
+            nodes[node["node"]].cpu_flags = Nodes.cpu_flags.get(node["node"], frozenset())
 
         logger.debug(f"Node metrics collected: {nodes}")
         logger.debug("Finished: get_nodes.")
@@ -392,6 +399,15 @@ class Nodes:
         logger.debug(f"RRD data (spike: {spikes}) for {rrd_key} from node: {node_name}: {rrd_data_value}")
         logger.debug("Finished: get_node_rrd_value.")
         return rrd_data_value
+
+    @staticmethod
+    def get_node_cpu_average(rrd_datasets: 'NodeRrdDatasets', current: float) -> float:
+        """
+        Hourly average of the CPU usage of a node (fraction 0.0-1.0), or its
+        current usage when the RRD history holds no value.
+        """
+        values = [entry["cpu"] for entry in rrd_datasets.average if entry.get("cpu") is not None]  # pyright: ignore[reportTypedDictNotRequiredAccess]
+        return sum(values) / len(values) if values else current
 
     @staticmethod
     def get_node_zfs_arc_size(rrd_datasets: 'NodeRrdDatasets', node_name: str) -> float:

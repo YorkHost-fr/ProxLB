@@ -9,6 +9,7 @@ __license__ = "GPL-3.0"
 
 
 from typing import TYPE_CHECKING, Any, Dict
+from proxlb.models.cpu_compat import CpuCompat
 from proxlb.utils.helper import Helper
 from proxlb.utils.logger import SystemdLogger
 from proxlb.utils.proxmox_api import ProxmoxApi
@@ -161,6 +162,7 @@ class Guests:
                 unused_volumes=unused_volumes,
                 agent=Storages.agent_enabled(guest_config),
                 lock=guest_config.get('lock') or guest.get('lock'),
+                cpu_type=CpuCompat.parse_type(guest_config) if guest_type == GuestType.Vm else "",
             )
 
             logger.debug(f"Resources of Guest {name} (type {guest_type}) added: {guests[name]}")

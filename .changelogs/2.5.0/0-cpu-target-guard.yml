@@ -1,0 +1,7 @@
+added:
+  - Add balancing.cpu_target_max_percent (PROXLB_CPU_TARGET_MAX_PERCENT) - highest CPU usage a target node may reach, whatever the balancing method (@yorkhost-fr).
+  - Add balancing.cpu_compat_guard - never target a node lacking the instructions of the VM's CPU type (@yorkhost-fr).
+fixed:
+  - Count the CPU usage of a guest in cores when updating the CPU usage of the nodes (@yorkhost-fr).
+changed:
+  - Use the hourly average of the CPU usage of the nodes instead of its momentary value (@yorkhost-fr).

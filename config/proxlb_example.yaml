@@ -54,6 +54,8 @@ balancing:
   max_node_inflow: 1                  # Maximum number of VMs that may be migrated onto any single node per run
   # max_migrations_per_run: 4         # Optional: cap of migrations planned per run (the rest waits for the next run)
   # memory_target_max_percent: 93     # Optional: target node RAM ceiling after a move (swap / KSM headroom)
+  # cpu_target_max_percent: 80        # Optional: target node CPU ceiling after a move (hourly average, any method)
+  # cpu_compat_guard: True            # Never target a node lacking the instructions of the VM's CPU type
   balance_types: ['vm', 'ct']         # 'vm' | 'ct'
   max_job_validation: 1800            # Maximum time (in seconds) a job validation may take
   memory_threshold: 75                # Optional: Maximum threshold (in percent) to trigger balancing actions
