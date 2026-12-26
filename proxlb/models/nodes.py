@@ -21,7 +21,7 @@ __copyright__ = "Copyright (C) 2025 Florian Paul Azim Hoberg (@gyptazy)"
 __license__ = "GPL-3.0"
 
 
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Literal, Optional
 from proxlb.utils.config_parser import Config
 from proxlb.utils.control import ControlState
 from proxlb.utils.helper import Helper
@@ -179,7 +179,8 @@ class Nodes:
             # node["cpu"] is a utilization fraction (0.0–1.0) of the last few
             # seconds: a momentary dip or peak must not decide where guests go,
             # so the hourly average is used whenever the RRD history provides it.
-            cpu_used = Nodes.get_node_cpu_average(node_rrd, node["cpu"]) * node["maxcpu"]
+            cpu_average = Nodes.get_node_average(node_rrd, "cpu")
+            cpu_used = (node["cpu"] if cpu_average is None else cpu_average) * node["maxcpu"]
             cpu_free = node["maxcpu"] - cpu_used
             disk_free = node["maxdisk"] - node["disk"]
             disk_used = node["disk"]
@@ -247,6 +248,7 @@ class Nodes:
             # Decommissioning / exceptions: never a target any more.
             nodes[node["node"]].drain = node["node"] in proxlb_config.decommission.nodes
             nodes[node["node"]].no_target = node["node"] in proxlb_config.proxmox_cluster.no_target_nodes
+            nodes[node["node"]].load_average = Nodes.get_node_average(node_rrd, "loadavg")
             nodes[node["node"]].cpu_flags = Nodes.cpu_flags.get(node["node"], frozenset())
 
         logger.debug(f"Node metrics collected: {nodes}")
@@ -401,13 +403,13 @@ class Nodes:
         return rrd_data_value
 
     @staticmethod
-    def get_node_cpu_average(rrd_datasets: 'NodeRrdDatasets', current: float) -> float:
+    def get_node_average(rrd_datasets: 'NodeRrdDatasets', key: Literal["cpu", "loadavg"]) -> Optional[float]:
         """
-        Hourly average of the CPU usage of a node (fraction 0.0-1.0), or its
-        current usage when the RRD history holds no value.
+        Hourly average of the CPU usage (fraction 0.0-1.0) or of the load of a
+        node, None when the RRD history holds no value.
         """
-        values = [entry["cpu"] for entry in rrd_datasets.average if entry.get("cpu") is not None]  # pyright: ignore[reportTypedDictNotRequiredAccess]
-        return sum(values) / len(values) if values else current
+        values = [float(entry[key]) for entry in rrd_datasets.average if entry.get(key) is not None]  # pyright: ignore[reportTypedDictNotRequiredAccess]
+        return sum(values) / len(values) if values else None
 
     @staticmethod
     def get_node_zfs_arc_size(rrd_datasets: 'NodeRrdDatasets', node_name: str) -> float:

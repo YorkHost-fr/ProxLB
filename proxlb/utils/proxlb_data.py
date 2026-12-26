@@ -154,6 +154,7 @@ class ProxLbData(BaseModel):
         memory: Metric
         drain: bool = False              # decommission.nodes: being emptied
         no_target: bool = False          # proxmox_cluster.no_target_nodes
+        load_average: Optional[float] = None   # hourly average, None: not known
         # CPU flags (empty: not known), left out of the --json output.
         cpu_flags: frozenset[str] = Field(default=frozenset(), exclude=True)
 

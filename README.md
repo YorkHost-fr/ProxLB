@@ -344,6 +344,11 @@ The following options can be set in the configuration file `proxlb.yaml`:
 |  | max_migrations_per_run |  |  | `Int` | Maximum number of migrations planned by the resource balancer per run; the rest is left for the next run. (Optional) |
 |  | memory_target_max_percent |  |  | `Float` | Highest RAM usage a target node may reach with the migrated guest, e.g. `93` on clusters run close to full RAM (swap, KSM sharing lost by a migrated guest). (Optional) |
 |  | cpu_target_max_percent |  |  | `Float` | Highest CPU usage (hourly average of the node plus the guest) a target node may reach, whatever the balancing method, e.g. `80`. Without it, the `memory` method can fill a node with free RAM but a saturated CPU. Ignored by maintenance evacuations; a storage already full may exceed it as a last resort. Default from `PROXLB_CPU_TARGET_MAX_PERCENT`. (Optional) |
+|  | cpu_target_max_load |  |  | `Float` | Highest load average per thread (hourly average) of a target node, e.g. `2.0`. Default from `PROXLB_CPU_TARGET_MAX_LOAD`. (Optional) |
+|  | cpu_target_relaxed_percent |  |  | `Float` | Loaded cluster: when no node under `cpu_target_max_percent` can take a guest, accept a node up to this CPU usage, e.g. `85`. Only from a node whose RAM is full and only for a guest using RAM but little CPU (settings below). Default from `PROXLB_CPU_TARGET_RELAXED_PERCENT`. (Optional) |
+|  | cpu_relaxed_source_memory_percent |  | 95 | `Float` | RAM usage (reserve deducted) from which a node counts as full for `cpu_target_relaxed_percent`. |
+|  | cpu_relaxed_guest_max_cores |  | 0.5 | `Float` | Highest CPU usage, in cores, of a guest moved under `cpu_target_relaxed_percent`. |
+|  | cpu_relaxed_guest_min_memory_gib |  | 1.0 | `Float` | Lowest RAM usage of a guest moved under `cpu_target_relaxed_percent`. |
 |  | cpu_compat_guard |  | True | `Bool` | Never target a node lacking instructions required by the CPU type of the VM (e.g. `x86-64-v3` without AVX2). Needs `proxmox_cluster.cpu_vendor`, which reads the CPU of the nodes. |
 |  | max_job_validation |  | 1800 | `Int` | How long a job validation may take in seconds. (default: 1800) |
 |  | balanciness |  | 10 | `Int` | The maximum delta of resource usage between node with highest and lowest usage. |

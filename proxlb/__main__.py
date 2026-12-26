@@ -114,6 +114,8 @@ def publish_config() -> None:
             "parallel_jobs": proxlb_config.balancing.parallel_jobs if proxlb_config.balancing.parallel else 1,
             "max_migrations_per_run": proxlb_config.balancing.max_migrations_per_run,
             "cpu_target_max_percent": proxlb_config.balancing.cpu_target_max_percent,
+            "cpu_target_max_load": proxlb_config.balancing.cpu_target_max_load,
+            "cpu_target_relaxed_percent": proxlb_config.balancing.cpu_target_relaxed_percent,
         },
     )
 

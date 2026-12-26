@@ -119,7 +119,7 @@ class Guests:
                     total=int(guest['cpus']),
                     # Hourly average from the RRD, or the current usage of the
                     # guest listing when the RRD history is not fetched.
-                    used=value('cpu') if with_rrd else float(guest.get('cpu') or 0.0),
+                    used=value('cpu') if with_rrd and guest_rrd.average else float(guest.get('cpu') or 0.0),
                     pressure_some_percent=value('pressurecpusome'),
                     pressure_full_percent=value('pressurecpufull'),
                     pressure_some_spikes_percent=value('pressurecpusome', spikes=True),
@@ -175,7 +175,8 @@ class Guests:
         """
         Whether the per-guest RRD history is used by this configuration: PSI
         mode or PSI thresholds (pressure values), the cpu balancing method
-        (hourly CPU average) or the CP-SAT solver (all metrics).
+        (hourly CPU average), cpu_target_relaxed_percent (is the guest light on
+        CPU?) or the CP-SAT solver (all metrics).
         """
         mode = proxlb_config.proxmox_api.guest_rrd
         if mode != "auto":
@@ -185,6 +186,7 @@ class Guests:
             balancing.mode == Config.Balancing.Mode.Psi
             or balancing.psi is not None
             or Config.Balancing.base_resource(balancing.method) == Config.Balancing.Resource.Cpu
+            or balancing.cpu_target_relaxed_percent is not None
             or proxlb_config.solver.enable
         )
 

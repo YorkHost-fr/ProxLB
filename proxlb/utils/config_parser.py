@@ -154,6 +154,17 @@ class Config(BaseModel):
         # Highest CPU usage (hourly average of the node plus the guest) a target
         # node may reach, whatever the balancing method (None = disabled).
         cpu_target_max_percent: Optional[float] = Field(default=None, gt=0, le=100)
+        # Highest load average per thread (hourly) of a target node: a node may
+        # show 79 % CPU with twice as many runnable tasks as threads.
+        cpu_target_max_load: Optional[float] = Field(default=None, gt=0)
+        # Loaded cluster: when no node under cpu_target_max_percent can take the
+        # guest, accept a node up to this CPU usage, only to relieve a node
+        # whose RAM is full (cpu_relaxed_source_memory_percent) and only with a
+        # guest using RAM but little CPU. None = disabled.
+        cpu_target_relaxed_percent: Optional[float] = Field(default=None, gt=0, le=100)
+        cpu_relaxed_source_memory_percent: float = Field(default=95.0, gt=0, le=100)
+        cpu_relaxed_guest_max_cores: float = Field(default=0.5, gt=0)
+        cpu_relaxed_guest_min_memory_gib: float = Field(default=1.0, ge=0)
         cpu_threshold: Optional[int] = None
         enable: bool = False
         enforce_affinity: bool = False
@@ -520,6 +531,13 @@ class ConfigParser:
         "PROXLB_API_TOKEN_SECRET": "token_secret",
     }
 
+    # Defaults of the balancing section, set by the deployment.
+    ENV_BALANCING_DEFAULTS = {
+        "PROXLB_CPU_TARGET_MAX_PERCENT": "cpu_target_max_percent",
+        "PROXLB_CPU_TARGET_MAX_LOAD": "cpu_target_max_load",
+        "PROXLB_CPU_TARGET_RELAXED_PERCENT": "cpu_target_relaxed_percent",
+    }
+
     # Comma separated entries added to a list of the configuration file.
     ENV_LIST_ADDITIONS = {
         "PROXLB_IGNORE_NODES": ("proxmox_cluster", "ignore_nodes"),
@@ -608,15 +626,15 @@ class ConfigParser:
             storage["parallel_moves"] = int(jobs)
             data["storage_balancing"] = storage
             logger.debug(f"balancing.parallel_jobs / storage_balancing.parallel_moves set to {jobs} from PROXLB_PARALLEL_JOBS.")
-        # CPU ceiling of the target nodes: default set by the deployment, a
+        # CPU limits of the target nodes: defaults set by the deployment, a
         # value written in the configuration file takes precedence.
-        ceiling = env.get("PROXLB_CPU_TARGET_MAX_PERCENT", "").strip()
-        if ceiling:
+        for variable, key in ConfigParser.ENV_BALANCING_DEFAULTS.items():
+            value = env.get(variable, "").strip()
             balancing = dict(data.get("balancing") or {})
-            if "cpu_target_max_percent" not in balancing:
-                balancing["cpu_target_max_percent"] = ceiling
+            if value and key not in balancing:
+                balancing[key] = value
                 data["balancing"] = balancing
-                logger.debug(f"balancing.cpu_target_max_percent set to {ceiling} from PROXLB_CPU_TARGET_MAX_PERCENT.")
+                logger.debug(f"balancing.{key} set to {value} from {variable}.")
         for variable, (section, key) in ConfigParser.ENV_LIST_ADDITIONS.items():
             items = [v.strip() for v in env.get(variable, "").split(",") if v.strip()]
             if not items:
