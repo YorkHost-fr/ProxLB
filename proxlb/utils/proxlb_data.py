@@ -1,5 +1,5 @@
 from typing import Any, Literal, Optional, TypeVar
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from proxlb.utils.config_parser import Config
 
 ConfigType = TypeVar("ConfigType", bound="Config")
@@ -108,6 +108,18 @@ class ProxLbData(BaseModel):
         target_storage: Optional[str] = None
         # Why a migration was planned: balancing | maintenance | drain | storage
         move_reason: str = ""
+        # CPU type of the VM ('host', 'x86-64-v3', 'Haswell-noTSX-IBRS'...),
+        # empty for containers and for the Proxmox default (kvm64).
+        cpu_type: str = ""
+
+        @property
+        def cpu_cores_used(self) -> float:
+            """
+            CPU usage in cores. Proxmox reports the usage of a guest as a
+            fraction (0.0-1.0) of its vCPUs, but the usage of a node is kept in
+            cores: the fraction must never be added to it as is.
+            """
+            return self.cpu.used * self.cpu.total
 
         def metric(self, name: BalancingResource) -> Metric:
             name = Config.Balancing.base_resource(name)
@@ -142,6 +154,8 @@ class ProxLbData(BaseModel):
         memory: Metric
         drain: bool = False              # decommission.nodes: being emptied
         no_target: bool = False          # proxmox_cluster.no_target_nodes
+        # CPU flags (empty: not known), left out of the --json output.
+        cpu_flags: frozenset[str] = Field(default=frozenset(), exclude=True)
 
         def accepts_guests(self) -> bool:
             """May this node receive a guest?"""

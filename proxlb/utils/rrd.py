@@ -12,6 +12,7 @@ class RrdDatasets(Generic[RrdEntry]):
 
 # The rrd fields we read, named as in pve-cluster.git src/pmxcfs/status.c.
 NodeRrdKey: TypeAlias = Literal[
+    "cpu",
     "pressurecpusome",
     "pressureiosome",
     "pressureiofull",

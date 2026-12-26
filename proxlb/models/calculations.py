@@ -12,6 +12,7 @@ __license__ = "GPL-3.0"
 
 import sys
 from typing import Optional, assert_never
+from proxlb.models.cpu_compat import CpuCompat
 from proxlb.utils.logger import SystemdLogger
 from proxlb.utils.proxlb_data import ProxLbData
 from proxlb.utils.config_parser import Config
@@ -276,7 +277,7 @@ class Calculations:
 
     @staticmethod
     def get_most_free_node(proxlb_data: ProxLbData, return_node: bool = False, guest_node_relation_list: Optional[list[str]] = None,
-                           ignore_inflow: bool = False) -> Optional[ProxLbData.Node]:
+                           ignore_inflow: bool = False, guest_name: Optional[str] = None) -> Optional[ProxLbData.Node]:
         """
         Get the name of the Proxmox node in the cluster with the most free resources based on
         the user defined method (e.g.: memory) and mode (e.g.: used).
@@ -287,6 +288,10 @@ class Calculations:
                                 assignments.
             guest_node_relation_list (list): A list of nodes that have a tag on the given
                                              guest relationship for pinning.
+            ignore_inflow (bool): Maintenance evacuation: neither max_node_inflow nor
+                                  cpu_target_max_percent restrict the targets.
+            guest_name (str): The guest to place: nodes that cannot run it (CPU
+                              instructions) or whose CPU it would overload are skipped.
 
         Returns:
             Dict[str, Any]: Updated meta data section of the node with the most free resources that should
@@ -320,6 +325,17 @@ class Calculations:
                 proxlb_data.meta.balancing.balance_next_node = None
                 return None
             filtered_nodes = open_nodes
+
+        if guest_name is not None and filtered_nodes:
+            node_current = proxlb_data.guests[guest_name].node_current
+            filtered_nodes = [
+                node for node in filtered_nodes
+                if node.name == node_current
+                or Calculations.cpu_refusal(proxlb_data, guest_name, node.name, ignore_ceiling=ignore_inflow) is None
+            ]
+            if not filtered_nodes:
+                logger.info(f"No node can take {guest_name}: CPU ceiling reached or CPU type not supported.")
+                return None
 
         if not filtered_nodes:
             # log an error if filtered_nodes is empty
@@ -395,7 +411,7 @@ class Calculations:
             # Update the node with the most free nodes which is
             # not in a maintenance
             proxlb_data.meta.balancing.balance_next_guest = guest_name
-            if Calculations.get_most_free_node(proxlb_data, ignore_inflow=True):
+            if Calculations.get_most_free_node(proxlb_data, ignore_inflow=True, guest_name=guest_name):
                 if Calculations.update_node_resources(proxlb_data):
                     proxlb_data.guests[guest_name].move_reason = "maintenance"
             else:
@@ -479,7 +495,11 @@ class Calculations:
                 # Recalculate the most free node before each group so that
                 # migrations from a previous group are reflected in the target
                 # selection (prevents stacking all guests on the same node).
-                Calculations.get_most_free_node(proxlb_data)
+                # A guest on its own is placed among the nodes able to take it (CPU);
+                # the members of an affinity group are checked one by one below.
+                group_guests = proxlb_data.groups.affinity[group_name].guests
+                Calculations.get_most_free_node(
+                    proxlb_data, guest_name=group_guests[0] if len(group_guests) == 1 else None)
 
                 for guest_name in proxlb_data.groups.affinity[group_name].guests:
 
@@ -568,7 +588,7 @@ class Calculations:
             if guest.ignore or guest.lock or guest.type not in balancing.balance_types:
                 continue
             balancing.balance_next_guest = guest.name
-            Calculations.get_most_free_node(proxlb_data)
+            Calculations.get_most_free_node(proxlb_data, guest_name=guest.name)
             placed = False
             if (balancing.balance_next_node is not None
                     and Calculations.validate_node_resources(proxlb_data, guest.name)
@@ -746,7 +766,7 @@ class Calculations:
                 logger.debug("Finished: val_anti_affinity.")
                 return
 
-            Calculations.get_most_free_node(proxlb_data, False, candidate_nodes)
+            Calculations.get_most_free_node(proxlb_data, False, candidate_nodes, guest_name=guest_name)
             node_target = proxlb_data.meta.balancing.balance_next_node
             logger.debug(f"Anti-Affinity: Replaced target node by node: {node_target} for guest: {guest_name}.")
 
@@ -787,13 +807,13 @@ class Calculations:
                 logger.debug(f"Guest '{guest_name}' has strict node relationships defined. Only nodes in the relationship list will be considered for pinning.")
             else:
                 logger.debug(f"Guest '{guest_name}' has non-strict node relationships defined. Prefering nodes in the relationship list for pinning.")
-                Calculations.get_most_free_node(proxlb_data)
+                Calculations.get_most_free_node(proxlb_data, guest_name=guest_name)
                 most_free_node = proxlb_data.meta.balancing.balance_next_node
                 if most_free_node:
                     guest_node_relation_list.append(most_free_node)
 
             # Get the most free node from the relationship list, or the most free node overall
-            Calculations.get_most_free_node(proxlb_data, False, guest_node_relation_list)
+            Calculations.get_most_free_node(proxlb_data, False, guest_node_relation_list, guest_name=guest_name)
 
             # Validate if the specified node name is really part of the cluster
             if proxlb_data.meta.balancing.balance_next_node in proxlb_data.nodes.keys():
@@ -857,7 +877,7 @@ class Calculations:
         proxlb_data.nodes[node_target].memory.assigned_percent = proxlb_data.nodes[node_target].memory.assigned / proxlb_data.nodes[node_target].memory.total * 100
         proxlb_data.nodes[node_target].disk.assigned_percent = proxlb_data.nodes[node_target].disk.assigned / proxlb_data.nodes[node_target].disk.total * 100
         # Add used resources to the target node
-        proxlb_data.nodes[node_target].cpu.used += proxlb_data.guests[guest_name].cpu.used
+        proxlb_data.nodes[node_target].cpu.used += proxlb_data.guests[guest_name].cpu_cores_used
         proxlb_data.nodes[node_target].memory.used += proxlb_data.guests[guest_name].memory.used
         proxlb_data.nodes[node_target].disk.used += proxlb_data.guests[guest_name].disk.used
         # Update the used percentages of usage resources for the target node
@@ -875,7 +895,7 @@ class Calculations:
         proxlb_data.nodes[node_current].memory.assigned_percent = proxlb_data.nodes[node_current].memory.assigned / proxlb_data.nodes[node_current].memory.total * 100
         proxlb_data.nodes[node_current].disk.assigned_percent = proxlb_data.nodes[node_current].disk.assigned / proxlb_data.nodes[node_current].disk.total * 100
         # Add used resources to the target node
-        proxlb_data.nodes[node_current].cpu.used -= proxlb_data.guests[guest_name].cpu.used
+        proxlb_data.nodes[node_current].cpu.used -= proxlb_data.guests[guest_name].cpu_cores_used
         proxlb_data.nodes[node_current].memory.used -= proxlb_data.guests[guest_name].memory.used
         proxlb_data.nodes[node_current].disk.used -= proxlb_data.guests[guest_name].disk.used
         # Update the used percentages of usage resources for the target node
@@ -1039,6 +1059,31 @@ class Calculations:
         return True
 
     @staticmethod
+    def cpu_refusal(proxlb_data: ProxLbData, guest_name: str, node_name: str, ignore_ceiling: bool = False) -> Optional[str]:
+        """
+        Why the CPU of a node rules it out as a target for a guest, or None:
+
+        * cpu_compat_guard: the node lacks instructions required by the CPU type
+          of the guest (the migration would fail);
+        * cpu_target_max_percent: the CPU usage of the node with the guest would
+          exceed the ceiling, whatever the balancing method. Without it, the
+          'memory' method fills a node with free RAM but a saturated CPU.
+        """
+        balancing = proxlb_data.meta.balancing
+        guest = proxlb_data.guests[guest_name]
+        node = proxlb_data.nodes[node_name]
+        if balancing.cpu_compat_guard and guest.node_current in proxlb_data.nodes:
+            missing = CpuCompat.missing_flags(guest, proxlb_data.nodes[guest.node_current], node)
+            if missing:
+                return f"CPU type {guest.cpu_type} needs {', '.join(sorted(missing))}"
+        ceiling = balancing.cpu_target_max_percent
+        if ceiling and not ignore_ceiling and node.cpu.total:
+            after = (node.cpu.used + guest.cpu_cores_used) / node.cpu.total * 100
+            if after > ceiling:
+                return f"CPU would reach {after:.1f}% (cpu_target_max_percent {ceiling}%)"
+        return None
+
+    @staticmethod
     def validate_balancing_move(proxlb_data: ProxLbData, guest_name: str, evacuation: bool = False) -> bool:
         """
         Guard rails of a balancing move (not applied to maintenance evacuations):
@@ -1046,6 +1091,7 @@ class Calculations:
         * memory_target_max_percent: the target node's RAM usage with the guest
           must stay at or below this ceiling (headroom for swap / lost KSM
           sharing on clusters run close to full RAM);
+        * CPU of the target node: see cpu_refusal();
         * no ping-pong: in 'used' / 'assigned' mode the target must not end up
           more loaded than the source after the move, otherwise the next run
           would simply move the guest back.
@@ -1066,6 +1112,11 @@ class Calculations:
                             f"(memory_target_max_percent {ceiling}%).")
                 return False
 
+        refusal = Calculations.cpu_refusal(proxlb_data, guest_name, node_target)
+        if refusal:
+            logger.info(f"Not moving {guest_name} to {node_target}: {refusal}.")
+            return False
+
         # Moves that fix an enforced (anti-)affinity or pinning rule are not
         # load balancing: they are never blocked by the ping-pong guard.
         fixes_rule = (
@@ -1078,8 +1129,10 @@ class Calculations:
             method = balancing.method
             t, s, g = target.metric(method), source.metric(method), guest.metric(method)
             if balancing.mode == BalancingMode.Used:
-                t_after = (t.used + g.used) / t.total * 100 if t.total else 0.0
-                s_after = (s.used - g.used) / s.total * 100 if s.total else 0.0
+                is_cpu = Config.Balancing.base_resource(method) == BalancingResource.Cpu
+                g_used = guest.cpu_cores_used if is_cpu else g.used
+                t_after = (t.used + g_used) / t.total * 100 if t.total else 0.0
+                s_after = (s.used - g_used) / s.total * 100 if s.total else 0.0
             else:
                 t_after = (t.assigned + g.total) / t.total * 100 if t.total else 0.0
                 s_after = (s.assigned - g.total) / s.total * 100 if s.total else 0.0

@@ -425,8 +425,9 @@ class StorageBalancing:
             return None
         content = "images" if guest.type == GuestType.Vm else "rootdir"
 
+        from proxlb.models.calculations import Calculations  # local import: avoid import cycle
         balancing = proxlb_data.meta.balancing
-        best: Optional[tuple[float, float, str, ProxLbData.Storage]] = None
+        best: Optional[tuple[bool, float, float, str, ProxLbData.Storage]] = None
         for node_name, node in proxlb_data.nodes.items():
             if node_name == guest.node_current or not node.accepts_guests():
                 continue
@@ -442,19 +443,26 @@ class StorageBalancing:
                 continue
             if node.memory.free <= guest.memory.used:
                 continue
+            if Calculations.cpu_refusal(proxlb_data, guest.name, node_name, ignore_ceiling=True):
+                continue
+            # A node over the CPU ceiling is a last resort, only for a storage
+            # already full: I/O errors are worse than a slow node.
+            cpu_ok = Calculations.cpu_refusal(proxlb_data, guest.name, node_name) is None
+            if not cpu_ok and source.status != "critical":
+                continue
             for storage in proxlb_data.storages.values():
                 if storage.shared or storage.node != node_name or content not in storage.content:
                     continue
                 if not StorageBalancing._receives(storage) or not StorageBalancing._fits(storage, size, config):
                     continue
-                score = (StorageBalancing._headroom(storage, size, config), -node.memory.used_percent)
-                if best is None or score > best[:2]:
-                    best = (score[0], score[1], node_name, storage)
+                score = (cpu_ok, StorageBalancing._headroom(storage, size, config), -node.memory.used_percent)
+                if best is None or score > best[:3]:
+                    best = (*score, node_name, storage)
 
         if best is None:
             return None
 
-        _, _, target_node, target = best
+        _, _, _, target_node, target = best
         reason = reason or StorageBalancing._reason(source)
         for key, volume in local_volumes:
             Storages.account(proxlb_data.storages[key], -StorageBalancing._freed(volume), config)
@@ -462,7 +470,6 @@ class StorageBalancing:
 
         # Let the regular balancer execute the migration and keep the node
         # resource accounting consistent for the rest of this run.
-        from proxlb.models.calculations import Calculations  # local import: avoid import cycle
         previous = (proxlb_data.meta.balancing.balance_next_guest, proxlb_data.meta.balancing.balance_next_node)
         proxlb_data.meta.balancing.balance_next_guest = guest.name
         proxlb_data.meta.balancing.balance_next_node = target_node
