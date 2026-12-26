@@ -527,6 +527,10 @@ class Calculations:
                             logger.debug(f"Stopping relocation for guest {guest_name}: source node {source_node} is no longer the most loaded node.")
                             break
 
+                    if proxlb_data.meta.balancing.balance_next_node == source_node:
+                        logger.debug(f"No better node than {source_node} for guest {guest_name} in this run.")
+                        continue
+
                     fits = Calculations.validate_node_resources(proxlb_data, guest_name)
                     if not fits or not Calculations.validate_balancing_move(proxlb_data, guest_name):
                         # Loaded cluster: the best node by CPU may have too little
