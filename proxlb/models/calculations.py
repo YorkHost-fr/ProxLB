@@ -527,7 +527,10 @@ class Calculations:
                             logger.debug(f"Stopping relocation for guest {guest_name}: source node {source_node} is no longer the most loaded node.")
                             break
 
-                    if proxlb_data.meta.balancing.balance_next_node == source_node:
+                    # (an enforced rule may still find another node further down)
+                    if (proxlb_data.meta.balancing.balance_next_node == source_node
+                            and not proxlb_data.meta.balancing.enforce_affinity
+                            and not proxlb_data.meta.balancing.enforce_pinning):
                         logger.debug(f"No better node than {source_node} for guest {guest_name} in this run.")
                         continue
 
