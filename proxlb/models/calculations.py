@@ -328,11 +328,19 @@ class Calculations:
 
         if guest_name is not None and filtered_nodes:
             node_current = proxlb_data.guests[guest_name].node_current
+            candidates = filtered_nodes
             filtered_nodes = [
-                node for node in filtered_nodes
+                node for node in candidates
                 if node.name == node_current
                 or Calculations.cpu_refusal(proxlb_data, guest_name, node.name, ignore_ceiling=ignore_inflow) is None
             ]
+            if not any(node.name != node_current for node in filtered_nodes):
+                # Loaded cluster: second choice, see cpu_target_relaxed_percent.
+                filtered_nodes += [
+                    node for node in candidates
+                    if node.name != node_current
+                    and Calculations.cpu_refusal(proxlb_data, guest_name, node.name, relaxed=True) is None
+                ]
             if not filtered_nodes:
                 logger.info(f"No node can take {guest_name}: CPU ceiling reached or CPU type not supported.")
                 return None
@@ -519,14 +527,30 @@ class Calculations:
                             logger.debug(f"Stopping relocation for guest {guest_name}: source node {source_node} is no longer the most loaded node.")
                             break
 
-                    if not Calculations.validate_node_resources(proxlb_data, guest_name):
-                        if proxlb_data.meta.balancing.balance_next_node is None:
-                            logger.warning(f"Skipping relocation of guest {guest_name} due to no target node defined. This might affect affinity group {group_name}.")
-                        else:
-                            logger.warning(f"Skipping relocation of guest {guest_name} due to insufficient resources on target node {proxlb_data.meta.balancing.balance_next_node}. This might affect affinity group {group_name}.")
+                    # (an enforced rule may still find another node further down)
+                    if (proxlb_data.meta.balancing.balance_next_node == source_node
+                            and not proxlb_data.meta.balancing.enforce_affinity
+                            and not proxlb_data.meta.balancing.enforce_pinning):
+                        logger.debug(f"No better node than {source_node} for guest {guest_name} in this run.")
                         continue
 
-                    if not Calculations.validate_balancing_move(proxlb_data, guest_name):
+                    fits = Calculations.validate_node_resources(proxlb_data, guest_name)
+                    if not fits or not Calculations.validate_balancing_move(proxlb_data, guest_name):
+                        # Loaded cluster: the best node by CPU may have too little
+                        # RAM left while a busier one can still take the guest.
+                        preferred = proxlb_data.meta.balancing.balance_next_node
+                        if (proxlb_data.meta.balancing.cpu_target_relaxed_percent is not None
+                                and preferred is not None
+                                and mode != BalancingMode.Psi and len(group_guests) == 1
+                                and not (max_migrations and proxlb_data.meta.balancing.planned_migrations >= max_migrations)):
+                            proxlb_data.meta.balancing.balance_next_guest = guest_name
+                            if Calculations.place_on_next_node(proxlb_data, guest_name):
+                                proxlb_data.guests[guest_name].move_reason = "balancing"
+                                continue
+                        if preferred is None:
+                            logger.warning(f"Skipping relocation of guest {guest_name} due to no target node defined. This might affect affinity group {group_name}.")
+                        elif not fits:
+                            logger.warning(f"Skipping relocation of guest {guest_name} due to insufficient resources on target node {preferred}. This might affect affinity group {group_name}.")
                         continue
 
                     if max_migrations and proxlb_data.meta.balancing.planned_migrations >= max_migrations:
@@ -637,9 +661,11 @@ class Calculations:
         candidates = sorted(
             (n for n in proxlb_data.nodes.values()
              if n.name not in tried and n.accepts_guests() and n.name not in blocked
+             and Calculations.cpu_refusal(proxlb_data, guest_name, n.name, relaxed=True) is None
              and (not guest.node_relationships or n.name in guest.node_relationships)
              and (not balancing.max_node_inflow or balancing.node_inflow.get(n.name, 0) < balancing.max_node_inflow)),
-            key=load,
+            # Nodes under the CPU ceiling first (False sorts before True).
+            key=lambda n: (Calculations.cpu_refusal(proxlb_data, guest_name, n.name) is not None, load(n)),
         )
         for node in candidates:
             balancing.balance_next_node = node.name
@@ -1059,7 +1085,8 @@ class Calculations:
         return True
 
     @staticmethod
-    def cpu_refusal(proxlb_data: ProxLbData, guest_name: str, node_name: str, ignore_ceiling: bool = False) -> Optional[str]:
+    def cpu_refusal(proxlb_data: ProxLbData, guest_name: str, node_name: str, ignore_ceiling: bool = False,
+                    relaxed: bool = False) -> Optional[str]:
         """
         Why the CPU of a node rules it out as a target for a guest, or None:
 
@@ -1067,7 +1094,11 @@ class Calculations:
           of the guest (the migration would fail);
         * cpu_target_max_percent: the CPU usage of the node with the guest would
           exceed the ceiling, whatever the balancing method. Without it, the
-          'memory' method fills a node with free RAM but a saturated CPU.
+          'memory' method fills a node with free RAM but a saturated CPU;
+        * cpu_target_max_load: the load average per thread is at the limit.
+
+        With relaxed, the CPU ceiling is cpu_target_relaxed_percent for the
+        guests allowed by cpu_relaxed().
         """
         balancing = proxlb_data.meta.balancing
         guest = proxlb_data.guests[guest_name]
@@ -1076,12 +1107,40 @@ class Calculations:
             missing = CpuCompat.missing_flags(guest, proxlb_data.nodes[guest.node_current], node)
             if missing:
                 return f"CPU type {guest.cpu_type} needs {', '.join(sorted(missing))}"
+        if ignore_ceiling or not node.cpu.total:
+            return None
         ceiling = balancing.cpu_target_max_percent
-        if ceiling and not ignore_ceiling and node.cpu.total:
+        if ceiling and relaxed and Calculations.cpu_relaxed(proxlb_data, guest_name, node_name):
+            ceiling = max(ceiling, balancing.cpu_target_relaxed_percent or 0.0)
+        if ceiling:
             after = (node.cpu.used + guest.cpu_cores_used) / node.cpu.total * 100
             if after > ceiling:
-                return f"CPU would reach {after:.1f}% (cpu_target_max_percent {ceiling}%)"
+                return f"CPU would reach {after:.1f}% (ceiling {ceiling:g}%)"
+        max_load = balancing.cpu_target_max_load
+        if max_load and node.load_average is not None:
+            load = (node.load_average + guest.cpu_cores_used) / node.cpu.total
+            if load >= max_load:
+                return f"load would reach {load:.2f} per thread (cpu_target_max_load {max_load:g})"
         return None
+
+    @staticmethod
+    def cpu_relaxed(proxlb_data: ProxLbData, guest_name: str, node_name: str) -> bool:
+        """
+        Loaded cluster: may this guest go to a node over cpu_target_max_percent?
+        Only when the RAM of its current node is full, the guest uses RAM but
+        little CPU, and the load of the target is known (cpu_refusal checks it).
+        """
+        balancing = proxlb_data.meta.balancing
+        guest = proxlb_data.guests[guest_name]
+        source = proxlb_data.nodes.get(guest.node_current)
+        if balancing.cpu_target_relaxed_percent is None or source is None or not source.memory.total:
+            return False
+        return (
+            source.memory.used / source.memory.total * 100 >= balancing.cpu_relaxed_source_memory_percent
+            and guest.cpu_cores_used <= balancing.cpu_relaxed_guest_max_cores
+            and guest.memory.used >= balancing.cpu_relaxed_guest_min_memory_gib * 1024 ** 3
+            and (balancing.cpu_target_max_load is None or proxlb_data.nodes[node_name].load_average is not None)
+        )
 
     @staticmethod
     def validate_balancing_move(proxlb_data: ProxLbData, guest_name: str, evacuation: bool = False) -> bool:
@@ -1112,7 +1171,7 @@ class Calculations:
                             f"(memory_target_max_percent {ceiling}%).")
                 return False
 
-        refusal = Calculations.cpu_refusal(proxlb_data, guest_name, node_target)
+        refusal = Calculations.cpu_refusal(proxlb_data, guest_name, node_target, relaxed=True)
         if refusal:
             logger.info(f"Not moving {guest_name} to {node_target}: {refusal}.")
             return False

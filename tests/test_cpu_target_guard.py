@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from proxlb.models.calculations import Calculations
 from proxlb.models.cpu_compat import CpuCompat
+from proxlb.models.guests import Guests
 from proxlb.models.nodes import Nodes
 from proxlb.models.storage_balancing import StorageBalancing
 from proxlb.models.storages import Storages
@@ -180,9 +181,11 @@ def test_storage_migration_to_a_saturated_cpu_only_when_full() -> None:
 
 def test_node_cpu_hourly_average() -> None:
     rrd: Any = SimpleNamespace(average=[{"cpu": 0.9}, {"cpu": 0.7}, {"cpu": None}, {}], maximum=[])
-    assert Nodes.get_node_cpu_average(rrd, 0.1) == pytest.approx(0.8)
-    rrd.average = []
-    assert Nodes.get_node_cpu_average(rrd, 0.1) == 0.1
+    assert Nodes.get_node_average(rrd, "cpu") == pytest.approx(0.8)
+    assert Nodes.get_node_average(rrd, "loadavg") is None
+    rrd.average = [{"loadavg": "60.5"}, {"loadavg": 61.5}]
+    assert Nodes.get_node_average(rrd, "loadavg") == pytest.approx(61.0)
+    assert Nodes.get_node_average(rrd, "cpu") is None
 
 
 def test_env_ceiling_is_a_default() -> None:
@@ -198,3 +201,58 @@ def test_env_ceiling_is_a_default() -> None:
 def test_json_output_stays_serialisable(capsys: pytest.CaptureFixture[str]) -> None:
     Helper.print_json(_pve7_case(80.0), True)
     assert "pve12" in capsys.readouterr().out
+
+
+def _loaded(source_ram: float = 99, target_cpu: float = 83, load: Optional[float] = 50.0, cpu: float = 0.02,
+            relaxed: Optional[float] = 85.0, **balancing: Any) -> ProxLbData:
+    """Every node is over 80 % CPU: 'b' (32 threads) still has RAM."""
+    data = _data([_node("a", source_ram, 85), _node("b", 80, target_cpu)], _guest("g", "a", cpu=cpu),
+                 cpu_target_relaxed_percent=relaxed, cpu_target_max_load=2.0, **balancing)
+    data.nodes["b"].load_average = load
+    return data
+
+
+@pytest.mark.parametrize("case, moved", [
+    ({}, True),                         # RAM full, light guest, load 1.6 per thread
+    ({"relaxed": None}, False),         # rule disabled
+    ({"source_ram": 90}, False),        # the RAM of the source is not full
+    ({"target_cpu": 86}, False),        # over the relaxed ceiling
+    ({"load": 64.0}, False),            # load at twice the threads
+    ({"load": None}, False),            # load not known
+    ({"cpu": 0.5}, False),              # 2 cores: not a light guest
+    ({"cpu_relaxed_guest_min_memory_gib": 4.0}, False),   # frees too little RAM
+])
+def test_relaxed_ceiling_on_a_loaded_cluster(case: dict[str, Any], moved: bool) -> None:
+    data = _loaded(**case)
+    Calculations.relocate_guests(data)
+    assert data.guests["g"].node_target == ("b" if moved else "a")
+
+
+def test_node_under_the_ceiling_stays_the_first_choice() -> None:
+    data = _loaded()
+    data.nodes["c"] = _node("c", 90, 40)
+    Calculations.relocate_guests(data)
+    assert data.guests["g"].node_target == "c"
+
+
+def test_busier_node_when_the_first_choice_has_no_ram_left() -> None:
+    data = _loaded()
+    data.nodes["c"] = _node("c", 98, 40)   # would end up as full as the source
+    Calculations.relocate_guests(data)
+    assert data.guests["g"].node_target == "b"
+
+
+def test_load_limit_applies_under_the_ceiling() -> None:
+    # pve5 on 26/12/2026: 79 % CPU but a load of twice its threads.
+    data = _loaded(target_cpu=60, load=64.0)
+    Calculations.relocate_guests(data)
+    assert data.guests["g"].node_target == "a"
+
+
+def test_relaxed_rule_needs_the_hourly_cpu_of_the_guests() -> None:
+    base = {"proxmox_api": {"hosts": ["h"], "user": "u"}}
+    assert Guests.needs_rrd(Config(**ConfigParser.apply_env_overrides(dict(base), {}))) is False
+    config = Config(**ConfigParser.apply_env_overrides(
+        dict(base), {"PROXLB_CPU_TARGET_RELAXED_PERCENT": "85", "PROXLB_CPU_TARGET_MAX_LOAD": "2"}))
+    assert Guests.needs_rrd(config) is True
+    assert config.balancing.cpu_target_max_load == 2.0

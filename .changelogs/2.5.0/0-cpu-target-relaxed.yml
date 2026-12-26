@@ -1,0 +1,3 @@
+added:
+  - Add balancing.cpu_target_max_load - highest load average per thread of a target node (@yorkhost-fr).
+  - Add balancing.cpu_target_relaxed_percent - on a loaded cluster, relieve a node whose RAM is full by moving guests light on CPU to a busier node (@yorkhost-fr).
