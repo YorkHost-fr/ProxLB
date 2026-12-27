@@ -12,6 +12,7 @@ __license__ = "GPL-3.0"
 
 import proxmoxer
 import time
+from proxlb.models.move_history import MoveHistory
 from proxlb.utils.helper import Helper, NodeUnavailableError
 from proxlb.utils.logger import SystemdLogger
 from proxlb.utils.proxmox_api import ProxmoxApi
@@ -164,6 +165,8 @@ class Balancing:
                     current_node=guest_meta.node_current,
                     job_id=job_id,
                 ))
+                if guest_meta.move_reason in ("cpu", "cpu_room"):
+                    MoveHistory.record_relief(guest_meta.id)
 
         while jobs_to_wait:
             if Balancing._check_jobs_and_release(proxmox_api, proxlb_data, jobs_to_wait, max_retries):
@@ -645,6 +648,7 @@ class Balancing:
             logger.critical(
                 f"Balancing: Job ID {job.job_id} (guest: {job.name}) "
                 "for migration went into an error! Please check manually.")
+            MoveHistory.record_failure(job.id, job.current_node)
             jobs_to_wait.remove(job)
             return True
         # RUNNING

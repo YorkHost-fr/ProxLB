@@ -35,6 +35,7 @@ from proxlb.models.features import Features
 from proxlb.models.guests import Guests
 from proxlb.models.groups import Groups
 from proxlb.models.calculations import Calculations
+from proxlb.models.cpu_relief import CpuRelief
 from proxlb.models.balancing import Balancing
 from proxlb.models.pools import Pools
 from proxlb.models.ha_rules import HaRules
@@ -314,6 +315,9 @@ while True:
             Calculations.validate_affinity_map(proxlb_data)
             Calculations.relocate_guests_on_maintenance_nodes(proxlb_data)
             drain_migrations = Calculations.relocate_guests_on_drain_nodes(proxlb_data)
+            # Saturated CPUs first: the RAM balancing below only uses what is left.
+            if proxlb_data.meta.balancing.enable:
+                CpuRelief.plan(proxlb_data)
             Calculations.get_balanciness(proxlb_data)
             Calculations.relocate_guests(proxlb_data)
 
@@ -425,6 +429,10 @@ while True:
             IoRecovery.run(proxmox_api, proxlb_config, dry_run=dry_run(), request_run=False)
         except Exception as exc:
             logger.error(f"IoRecovery failed: {exc}")
+
+    # Room was made on a node for a CPU heavy guest: use it now.
+    if proxlb_data.meta.balancing.enable and not dry_run() and CpuRelief.request_follow_up(proxlb_data):
+        logger.info("CPU relief: starting another run to use the room that was made.")
 
     publish_status(proxlb_data, _run_started)
     for _action in proxlb_data.storage_actions:

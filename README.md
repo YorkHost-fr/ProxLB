@@ -349,6 +349,14 @@ The following options can be set in the configuration file `proxlb.yaml`:
 |  | cpu_relaxed_source_memory_percent |  | 95 | `Float` | RAM usage (reserve deducted) from which a node counts as full for `cpu_target_relaxed_percent`. |
 |  | cpu_relaxed_guest_max_cores |  | 0.5 | `Float` | Highest CPU usage, in cores, of a guest moved under `cpu_target_relaxed_percent`. |
 |  | cpu_relaxed_guest_min_memory_gib |  | 1.0 | `Float` | Lowest RAM usage of a guest moved under `cpu_target_relaxed_percent`. |
+|  | cpu_relief_source_percent |  |  | `Float` | CPU relief: a node whose CPU stays at or above this usage for an hour, and still is, is relieved whatever the balancing method, e.g. `85`: guests using much CPU and little RAM move to the nodes with CPU to spare. Default from `PROXLB_CPU_RELIEF_SOURCE_PERCENT`. (Optional) |
+|  | cpu_relief_source_load |  | 1.5 | `Float` | Also relieve a node at `cpu_relief_target_percent` CPU or more with this load average per thread. |
+|  | cpu_relief_target_percent |  | 75 | `Float` | Highest CPU usage of a node receiving a guest for CPU relief, guest included. |
+|  | cpu_relief_target_memory_percent |  | 96 | `Float` | Highest RAM usage (reserve deducted) of a node receiving a guest for CPU relief (`memory_target_max_percent` applies when lower). |
+|  | cpu_relief_guest_min_cores |  | 0.7 | `Float` | Lowest CPU usage, in cores, of a guest moved to relieve a CPU. |
+|  | cpu_relief_max_migrations |  | 3 | `Int` | Migrations planned per run for CPU relief. |
+|  | cpu_relief_swap |  | True | `Bool` | When the nodes with CPU to spare have no RAM left, first move guests using much RAM and little CPU away from them. The next run starts right away (3 times in a row at most) to use the room. |
+|  | cpu_relief_cooldown_hours |  | 24 | `Float` | Hours during which a guest moved by CPU relief is left alone by the resource balancer (kept in memory, lost on restart). |
 |  | cpu_compat_guard |  | True | `Bool` | Never target a node lacking instructions required by the CPU type of the VM (e.g. `x86-64-v3` without AVX2). Needs `proxmox_cluster.cpu_vendor`, which reads the CPU of the nodes. |
 |  | max_job_validation |  | 1800 | `Int` | How long a job validation may take in seconds. (default: 1800) |
 |  | balanciness |  | 10 | `Int` | The maximum delta of resource usage between node with highest and lowest usage. |

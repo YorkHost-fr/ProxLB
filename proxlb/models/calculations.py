@@ -13,6 +13,7 @@ __license__ = "GPL-3.0"
 import sys
 from typing import Optional, assert_never
 from proxlb.models.cpu_compat import CpuCompat
+from proxlb.models.move_history import MoveHistory
 from proxlb.utils.logger import SystemdLogger
 from proxlb.utils.proxlb_data import ProxLbData
 from proxlb.utils.config_parser import Config
@@ -326,6 +327,10 @@ class Calculations:
                 return None
             filtered_nodes = open_nodes
 
+        # Nodes where CPU relief makes room (maintenance evacuations ignore it).
+        if not ignore_inflow and proxlb_data.meta.balancing.reserved_nodes:
+            filtered_nodes = [n for n in filtered_nodes if n.name not in proxlb_data.meta.balancing.reserved_nodes]
+
         if guest_name is not None and filtered_nodes:
             node_current = proxlb_data.guests[guest_name].node_current
             candidates = filtered_nodes
@@ -515,6 +520,11 @@ class Calculations:
                     if proxlb_data.guests[guest_name].node_target != proxlb_data.guests[guest_name].node_current:
                         continue
 
+                    if MoveHistory.recently_relieved(
+                            proxlb_data.guests[guest_name].id, proxlb_data.meta.balancing.cpu_relief_cooldown_hours):
+                        logger.debug(f"{guest_name} was moved to relieve a CPU recently: left alone.")
+                        continue
+
                     # Stop moving guests if the source node is no longer the most loaded
                     source_node = proxlb_data.guests[guest_name].node_current
                     method = proxlb_data.meta.balancing.method
@@ -661,6 +671,7 @@ class Calculations:
         candidates = sorted(
             (n for n in proxlb_data.nodes.values()
              if n.name not in tried and n.accepts_guests() and n.name not in blocked
+             and n.name not in balancing.reserved_nodes
              and Calculations.cpu_refusal(proxlb_data, guest_name, n.name, relaxed=True) is None
              and (not guest.node_relationships or n.name in guest.node_relationships)
              and (not balancing.max_node_inflow or balancing.node_inflow.get(n.name, 0) < balancing.max_node_inflow)),
@@ -1088,14 +1099,16 @@ class Calculations:
     def cpu_refusal(proxlb_data: ProxLbData, guest_name: str, node_name: str, ignore_ceiling: bool = False,
                     relaxed: bool = False) -> Optional[str]:
         """
-        Why the CPU of a node rules it out as a target for a guest, or None:
+        Why a node is ruled out as a target for a guest, or None (first its CPU):
 
         * cpu_compat_guard: the node lacks instructions required by the CPU type
           of the guest (the migration would fail);
         * cpu_target_max_percent: the CPU usage of the node with the guest would
           exceed the ceiling, whatever the balancing method. Without it, the
           'memory' method fills a node with free RAM but a saturated CPU;
-        * cpu_target_max_load: the load average per thread is at the limit.
+        * cpu_target_max_load: the load average per thread is at the limit;
+        * the bridge of the guest does not exist on the node (it would not start);
+        * the last migrations of the guest failed (see MoveHistory).
 
         With relaxed, the CPU ceiling is cpu_target_relaxed_percent for the
         guests allowed by cpu_relaxed().
@@ -1107,7 +1120,18 @@ class Calculations:
             missing = CpuCompat.missing_flags(guest, proxlb_data.nodes[guest.node_current], node)
             if missing:
                 return f"CPU type {guest.cpu_type} needs {', '.join(sorted(missing))}"
-        if ignore_ceiling or not node.cpu.total:
+        # Same for a bridge that only exists on the current node.
+        source = proxlb_data.nodes.get(guest.node_current)
+        if source is not None and node.bridges:
+            absent = (guest.bridges & source.bridges) - node.bridges
+            if absent:
+                return f"no network bridge {', '.join(sorted(absent))} on the node"
+        if ignore_ceiling:
+            return None
+        failed = MoveHistory.refusal(guest.id, guest.node_current)
+        if failed:
+            return failed
+        if not node.cpu.total:
             return None
         ceiling = balancing.cpu_target_max_percent
         if ceiling and relaxed and Calculations.cpu_relaxed(proxlb_data, guest_name, node_name):
