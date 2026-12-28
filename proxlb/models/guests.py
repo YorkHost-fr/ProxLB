@@ -163,6 +163,7 @@ class Guests:
                 agent=Storages.agent_enabled(guest_config),
                 lock=guest_config.get('lock') or guest.get('lock'),
                 cpu_type=CpuCompat.parse_type(guest_config) if guest_type == GuestType.Vm else "",
+                bridges=Guests.parse_bridges(guest_config),
             )
 
             logger.debug(f"Resources of Guest {name} (type {guest_type}) added: {guests[name]}")
@@ -171,12 +172,21 @@ class Guests:
         return guests
 
     @staticmethod
+    def parse_bridges(guest_config: dict[str, Any]) -> set[str]:
+        """Bridges of the network cards: 'virtio=...,bridge=vmbr1,tag=2' -> {'vmbr1'}."""
+        return {
+            option[len("bridge="):]
+            for key, value in guest_config.items() if key.startswith("net") and key[3:].isdigit()
+            for option in str(value).split(",") if option.startswith("bridge=")
+        }
+
+    @staticmethod
     def needs_rrd(proxlb_config: Config) -> bool:
         """
         Whether the per-guest RRD history is used by this configuration: PSI
         mode or PSI thresholds (pressure values), the cpu balancing method
         (hourly CPU average), cpu_target_relaxed_percent (is the guest light on
-        CPU?) or the CP-SAT solver (all metrics).
+        CPU?), cpu_relief_source_percent (which guests use the CPU?) or the CP-SAT solver (all metrics).
         """
         mode = proxlb_config.proxmox_api.guest_rrd
         if mode != "auto":
@@ -187,6 +197,7 @@ class Guests:
             or balancing.psi is not None
             or Config.Balancing.base_resource(balancing.method) == Config.Balancing.Resource.Cpu
             or balancing.cpu_target_relaxed_percent is not None
+            or balancing.cpu_relief_source_percent is not None
             or proxlb_config.solver.enable
         )
 

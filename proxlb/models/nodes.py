@@ -45,6 +45,8 @@ class Nodes:
     """
     # CPU model of each node (read once: it does not change while ProxLB runs).
     cpu_models: Dict[str, str] = {}
+    # Minutes behind the 'recent' averages.
+    RECENT_MINUTES = 10
     # CPU flags of each node, read together with the model.
     cpu_flags: Dict[str, frozenset[str]] = {}
     # Nodes managed by this instance so far (None before the first run).
@@ -166,16 +168,17 @@ class Nodes:
             ha_status = []
 
         # Per node: version + RRD (AVERAGE, MAX). Nodes are queried concurrently.
-        def fetch(node_name: str) -> tuple[str, 'NodeRrdDatasets']:
+        def fetch(node_name: str) -> tuple[str, 'NodeRrdDatasets', frozenset[str]]:
             return (
                 Nodes.get_node_pve_version(proxmox_api, node_name),
                 Nodes.get_node_rrd_datasets(proxmox_api, node_name),
+                Nodes.get_node_bridges(proxmox_api, node_name),
             )
 
         fetched = Helper.parallel_map(
             fetch, [node["node"] for node in online_nodes], proxlb_config.proxmox_api.parallel_requests)
 
-        for node, (pve_version, node_rrd) in zip(online_nodes, fetched):
+        for node, (pve_version, node_rrd, bridges) in zip(online_nodes, fetched):
             # node["cpu"] is a utilization fraction (0.0–1.0) of the last few
             # seconds: a momentary dip or peak must not decide where guests go,
             # so the hourly average is used whenever the RRD history provides it.
@@ -249,6 +252,10 @@ class Nodes:
             nodes[node["node"]].drain = node["node"] in proxlb_config.decommission.nodes
             nodes[node["node"]].no_target = node["node"] in proxlb_config.proxmox_cluster.no_target_nodes
             nodes[node["node"]].load_average = Nodes.get_node_average(node_rrd, "loadavg")
+            cpu_recent = Nodes.get_node_average(node_rrd, "cpu", last=Nodes.RECENT_MINUTES)
+            nodes[node["node"]].cpu_recent_percent = None if cpu_recent is None else cpu_recent * 100
+            nodes[node["node"]].load_recent = Nodes.get_node_average(node_rrd, "loadavg", last=Nodes.RECENT_MINUTES)
+            nodes[node["node"]].bridges = bridges
             nodes[node["node"]].cpu_flags = Nodes.cpu_flags.get(node["node"], frozenset())
 
         logger.debug(f"Node metrics collected: {nodes}")
@@ -403,13 +410,29 @@ class Nodes:
         return rrd_data_value
 
     @staticmethod
-    def get_node_average(rrd_datasets: 'NodeRrdDatasets', key: Literal["cpu", "loadavg"]) -> Optional[float]:
+    def get_node_average(rrd_datasets: 'NodeRrdDatasets', key: Literal["cpu", "loadavg"],
+                         last: Optional[int] = None) -> Optional[float]:
         """
         Hourly average of the CPU usage (fraction 0.0-1.0) or of the load of a
-        node, None when the RRD history holds no value.
+        node, or average of its 'last' values (one per minute). None when the RRD
+        history holds no value.
         """
         values = [float(entry[key]) for entry in rrd_datasets.average if entry.get(key) is not None]  # pyright: ignore[reportTypedDictNotRequiredAccess]
+        if last is not None:
+            values = values[-last:]
         return sum(values) / len(values) if values else None
+
+    @staticmethod
+    def get_node_bridges(proxmox_api: ProxmoxApi, node_name: str) -> frozenset[str]:
+        """
+        Network interfaces a guest can be plugged into on a node, empty when they
+        cannot be read (the migrations are then not restricted).
+        """
+        try:
+            return frozenset(str(entry["iface"]) for entry in proxmox_api.nodes(node_name).network.get() if entry.get("iface"))
+        except Exception as exc:
+            logger.warning(f"Node: could not read the network bridges of {node_name}: {exc}")
+            return frozenset()
 
     @staticmethod
     def get_node_zfs_arc_size(rrd_datasets: 'NodeRrdDatasets', node_name: str) -> float:

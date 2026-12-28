@@ -30,6 +30,8 @@ class ProxLbData(BaseModel):
             # in this run (max_node_inflow / max_migrations_per_run).
             node_inflow: dict[str, int] = {}
             planned_migrations: int = 0
+            # Runtime-only: nodes where CPU relief makes room, no target in this run.
+            reserved_nodes: list[str] = []
 
         balancing: Balancing = Balancing()  # pyright: ignore [reportIncompatibleVariableOverride]
         cluster_non_pve9: bool
@@ -106,11 +108,14 @@ class ProxLbData(BaseModel):
         # Storage selected for this guest by the storage balancer when it is
         # migrated to another node (overrides target_storage_auto/map).
         target_storage: Optional[str] = None
-        # Why a migration was planned: balancing | maintenance | drain | storage
+        # Why a migration was planned: balancing | maintenance | drain | storage |
+        # cpu | cpu_room (CPU relief)
         move_reason: str = ""
         # CPU type of the VM ('host', 'x86-64-v3', 'Haswell-noTSX-IBRS'...),
         # empty for containers and for the Proxmox default (kvm64).
         cpu_type: str = ""
+        # Bridges / vnets used by its network cards.
+        bridges: set[str] = Field(default=set(), exclude=True)
 
         @property
         def cpu_cores_used(self) -> float:
@@ -157,6 +162,11 @@ class ProxLbData(BaseModel):
         load_average: Optional[float] = None   # hourly average, None: not known
         # CPU flags (empty: not known), left out of the --json output.
         cpu_flags: frozenset[str] = Field(default=frozenset(), exclude=True)
+        # Average of the last minutes, None: not known.
+        cpu_recent_percent: Optional[float] = None
+        load_recent: Optional[float] = None
+        # Network bridges and vnets of the node (empty: not known).
+        bridges: frozenset[str] = Field(default=frozenset(), exclude=True)
 
         def accepts_guests(self) -> bool:
             """May this node receive a guest?"""

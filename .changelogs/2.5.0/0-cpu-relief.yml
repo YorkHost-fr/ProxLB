@@ -1,0 +1,5 @@
+added:
+  - Add balancing.cpu_relief_* (PROXLB_CPU_RELIEF_SOURCE_PERCENT) - relieve a node whose CPU stays saturated, making room on the nodes with CPU to spare when they have no RAM left (@yorkhost-fr).
+fixed:
+  - Never target a node lacking a network bridge of the guest (@yorkhost-fr).
+  - Wait longer and longer before retrying the migration of a guest that failed (@yorkhost-fr).

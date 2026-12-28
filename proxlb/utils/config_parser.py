@@ -165,6 +165,23 @@ class Config(BaseModel):
         cpu_relaxed_source_memory_percent: float = Field(default=95.0, gt=0, le=100)
         cpu_relaxed_guest_max_cores: float = Field(default=0.5, gt=0)
         cpu_relaxed_guest_min_memory_gib: float = Field(default=1.0, ge=0)
+        # CPU relief (None = disabled): a node whose CPU stays at or above this
+        # usage for an hour, and still is, is relieved of guests using much CPU
+        # and little RAM, whatever the balancing method.
+        cpu_relief_source_percent: Optional[float] = Field(default=None, gt=0, le=100)
+        # Also relieve a node at cpu_relief_target_percent or more whose load
+        # average per thread reaches this value (None = CPU usage only).
+        cpu_relief_source_load: Optional[float] = Field(default=1.5, gt=0)
+        # Highest CPU and RAM usage of the receiving node, guest included.
+        cpu_relief_target_percent: float = Field(default=75.0, gt=0, le=100)
+        cpu_relief_target_memory_percent: float = Field(default=96.0, gt=0, le=100)
+        cpu_relief_guest_min_cores: float = Field(default=0.7, gt=0)
+        cpu_relief_max_migrations: int = Field(default=3, ge=1)
+        # No RAM left on the nodes with CPU to spare: move guests using much RAM
+        # and little CPU away from them first.
+        cpu_relief_swap: bool = True
+        # A guest moved by CPU relief is left alone by the balancers meanwhile.
+        cpu_relief_cooldown_hours: float = Field(default=24.0, ge=0)
         cpu_threshold: Optional[int] = None
         enable: bool = False
         enforce_affinity: bool = False
@@ -536,6 +553,7 @@ class ConfigParser:
         "PROXLB_CPU_TARGET_MAX_PERCENT": "cpu_target_max_percent",
         "PROXLB_CPU_TARGET_MAX_LOAD": "cpu_target_max_load",
         "PROXLB_CPU_TARGET_RELAXED_PERCENT": "cpu_target_relaxed_percent",
+        "PROXLB_CPU_RELIEF_SOURCE_PERCENT": "cpu_relief_source_percent",
     }
 
     # Comma separated entries added to a list of the configuration file.

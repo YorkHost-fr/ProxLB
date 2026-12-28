@@ -115,6 +115,8 @@ class _FakeApi:
                      "maxmem": 32 * GIB, "disk": 10 * GIB, "maxdisk": 100 * GIB}]
         if p.endswith("/ha/status/current"):
             return []
+        if p.endswith("/network"):
+            return [{"iface": "vmbr0", "type": "bridge"}]
         if p.endswith("/version"):
             return {"version": "9.0.3"}
         if p.endswith("/rrddata"):
@@ -139,7 +141,7 @@ def test_collection_end_to_end_uses_few_requests() -> None:
     nodes = Nodes.get_nodes(api, cfg)  # type: ignore[arg-type]
     assert nodes["pve1"].cpu.pressure_some_percent == 1.0
     node_calls = len(api.calls)
-    assert node_calls == 5  # nodes, ha status, version, rrd avg, rrd max
+    assert node_calls == 6  # nodes, ha status, version, rrd avg, rrd max, network
 
     guests = Guests.get_guests(api, {}, {}, nodes, cfg)  # type: ignore[arg-type]
     assert set(guests) == {"vm100", "ct101"}
