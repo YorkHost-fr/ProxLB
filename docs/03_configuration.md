@@ -454,7 +454,9 @@ ProxLB escalates from the least to the most disruptive action and stops as soon 
 Every destination must stay below `target_max_percent` after the move and below `critical_percent` over the forecast horizon, and all planned moves are accounted for, so several moves never overcommit the same destination. Guests holding a lock (backup, snapshot, migration...) are skipped. Detached (`unusedN`) disks are listed by `--storage-report` but never deleted automatically.
 
 #### Shared storages (NFS...)
-When a guest is migrated, its disks on a shared storage stay there: Proxmox only copies its memory and its local disks. A node on which that storage is not available is therefore not a target, and the shared disks need no free space on the target. ProxLB moves disks away from a shared storage only when it is **full** (`critical`, not `forecast`) or being decommissioned.
+When a guest is migrated, its disks on a shared storage stay there: Proxmox only copies its memory and its local disks. A node on which that storage is not available is therefore not a target, and the shared disks need no free space on the target. The cloud-init drive of a VM (4 MiB) is handled apart, so that a VM with its disks on a shared storage migrates almost instantly even when this drive is local: it keeps the storage of the same name on the target node, otherwise it joins the disks of the VM on the shared storage.
+
+ProxLB moves disks away from a shared storage only when it is **full** (`critical`, not `forecast`) or being decommissioned.
 
 #### Saturated disks (activity)
 A disk may be at 100 % activity while it is far from full: every guest on it becomes slow. With `storage_balancing.activity`, ProxLB checks the disks every minute between two balancing runs:

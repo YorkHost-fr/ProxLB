@@ -1,0 +1,2 @@
+fixed:
+  - Choose the target storage of the cloud-init drive apart from the disks of the VM, so that a migration is no longer refused because of it (@yorkhost-fr).
