@@ -1,0 +1,2 @@
+fixed:
+  - Disks leave a shared storage (NFS...) only when it is full; guests with shared disks are only migrated to nodes with that storage, and these disks no longer count in the space needed on the target (@yorkhost-fr).

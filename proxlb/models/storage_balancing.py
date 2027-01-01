@@ -277,6 +277,9 @@ class StorageBalancing:
         problems = [
             s for s in Storages.sorted_storages(proxlb_data.storages)
             if s.status in PROBLEM_STATUSES and s.role not in ("excluded", "drain")
+            # Disks leave a shared storage (NFS...) only when it is full: on it,
+            # guests migrate without copying anything.
+            and (not s.shared or s.status == "critical")
         ]
 
         for storage in problems:
