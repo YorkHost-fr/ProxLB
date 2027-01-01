@@ -187,6 +187,9 @@ class Config(BaseModel):
         enforce_affinity: bool = False
         enforce_pinning: bool = False
         ignore_guests: list[str] = []
+        # Ids of guests ProxLB never touches: no migration, disk move, fstrim
+        # nor resume (e.g. an operator is working on their disks).
+        protected_guests: list[int] = []
         ignore_zfs_arc: bool = False
         live: bool = True
         max_job_validation: int = 1800
@@ -385,9 +388,34 @@ class Config(BaseModel):
         # data movement and is tried first.
         fstrim: bool = True
         fstrim_timeout: int = Field(default=600, ge=10)
+        # Disks saturated in ACTIVITY (I/O), whatever their fill level: between
+        # two runs, the guest loading such a disk the most is moved to another
+        # storage, one at a time. Needs 'enable', and Zabbix (ZABBIX_URL and
+        # ZABBIX_API_TOKEN, or ZABBIX_USER and ZABBIX_PASSWORD) for the
+        # utilisation of the disks (items vfs.dev.util). Missing or doubtful
+        # data: nothing is moved.
+        activity: bool = False
+        # Saturated: at least 90 % of the samples of the last
+        # activity_window_minutes reach activity_percent.
+        activity_percent: float = Field(default=95.0, gt=0, le=100)
+        activity_window_minutes: int = Field(default=20, ge=10, le=180)
+        # Highest average utilisation of a destination over the same window.
+        activity_target_max_percent: float = Field(default=40.0, gt=0, le=100)
+        # The guest must cause at least this share of the load of the disk...
+        activity_min_share_percent: float = Field(default=30.0, gt=0, le=100)
+        # ...and load it for real (one of the two is enough).
+        activity_min_mib_per_second: float = Field(default=5.0, ge=0)
+        activity_min_iops: float = Field(default=100.0, ge=0)
+        # A guest moved for this reason is not moved again before this delay.
+        activity_cooldown_hours: float = Field(default=24.0, ge=1)
+        # Disks of the storages whose devices cannot be found through the
+        # Proxmox API (directories): {'<node>::<storage>': ['sdb']}.
+        activity_devices: dict[str, list[str]] = {}
 
         @model_validator(mode="after")
         def _validate_thresholds(self) -> "Config.StorageBalancing":
+            if self.activity_target_max_percent >= self.activity_percent:
+                raise ValueError("storage_balancing.activity_target_max_percent must be < activity_percent")
             if self.warning_percent > self.critical_percent:
                 raise ValueError("storage_balancing.warning_percent must be <= critical_percent")
             if self.target_max_percent >= self.critical_percent:
@@ -556,11 +584,17 @@ class ConfigParser:
         "PROXLB_CPU_RELIEF_SOURCE_PERCENT": "cpu_relief_source_percent",
     }
 
+    # Same for the storage_balancing section.
+    ENV_STORAGE_DEFAULTS = {
+        "PROXLB_STORAGE_ACTIVITY": "activity",
+    }
+
     # Comma separated entries added to a list of the configuration file.
     ENV_LIST_ADDITIONS = {
         "PROXLB_IGNORE_NODES": ("proxmox_cluster", "ignore_nodes"),
         "PROXLB_NO_TARGET_NODES": ("proxmox_cluster", "no_target_nodes"),
         "PROXLB_NO_TARGET_STORAGES": ("storage_balancing", "no_target_storages"),
+        "PROXLB_PROTECTED_GUESTS": ("balancing", "protected_guests"),
     }
 
     @staticmethod
@@ -644,15 +678,17 @@ class ConfigParser:
             storage["parallel_moves"] = int(jobs)
             data["storage_balancing"] = storage
             logger.debug(f"balancing.parallel_jobs / storage_balancing.parallel_moves set to {jobs} from PROXLB_PARALLEL_JOBS.")
-        # CPU limits of the target nodes: defaults set by the deployment, a
-        # value written in the configuration file takes precedence.
-        for variable, key in ConfigParser.ENV_BALANCING_DEFAULTS.items():
+        # Defaults set by the deployment (CPU limits of the target nodes, disk
+        # activity): a value written in the configuration file takes precedence.
+        defaults = [("balancing", v, k) for v, k in ConfigParser.ENV_BALANCING_DEFAULTS.items()]
+        defaults += [("storage_balancing", v, k) for v, k in ConfigParser.ENV_STORAGE_DEFAULTS.items()]
+        for section, variable, key in defaults:
             value = env.get(variable, "").strip()
-            balancing = dict(data.get("balancing") or {})
-            if value and key not in balancing:
-                balancing[key] = value
-                data["balancing"] = balancing
-                logger.debug(f"balancing.{key} set to {value} from {variable}.")
+            part = dict(data.get(section) or {})
+            if value and key not in part:
+                part[key] = value
+                data[section] = part
+                logger.debug(f"{section}.{key} set to {value} from {variable}.")
         for variable, (section, key) in ConfigParser.ENV_LIST_ADDITIONS.items():
             items = [v.strip() for v in env.get(variable, "").split(",") if v.strip()]
             if not items:

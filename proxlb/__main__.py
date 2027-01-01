@@ -41,6 +41,7 @@ from proxlb.models.pools import Pools
 from proxlb.models.ha_rules import HaRules
 from proxlb.models.ha_status import HaStatus
 from proxlb.models.io_recovery import IoRecovery
+from proxlb.models.storage_activity import StorageActivity
 from proxlb.models.storages import Storages
 from proxlb.models.storage_balancing import StorageBalancing
 from proxlb.utils.helper import Helper, NodeUnavailableError
@@ -108,6 +109,7 @@ def publish_config() -> None:
         features={
             "balancing": proxlb_config.balancing.enable,
             "storage_balancing": proxlb_config.storage_balancing.enable,
+            "storage_activity": proxlb_config.storage_balancing.enable and proxlb_config.storage_balancing.activity,
             "io_error_recovery": proxlb_config.io_error_recovery.enable,
             "solver": proxlb_config.solver.enable,
             "method": str(proxlb_config.balancing.method),
@@ -199,7 +201,7 @@ if cli_args.storage_report:
 def watchdog() -> bool:
     """
     Lightweight check executed between two balancing runs in daemon mode:
-    recovers VMs paused by I/O errors. Returns True to request an immediate
+    recovers VMs paused by I/O errors, relieves the disks saturated in activity. Returns True to request an immediate
     balancing run (a storage became full).
     """
     if proxlb_config.service.enable_ha and not HaStatus.is_node_ha_manager(proxmox_api):
@@ -207,6 +209,9 @@ def watchdog() -> bool:
     IoRecovery.run(proxmox_api, proxlb_config, dry_run=dry_run())
     requested = IoRecovery.emergency_run
     IoRecovery.emergency_run = False
+    # A full storage (I/O errors) goes first.
+    if not requested:
+        StorageActivity.run(proxmox_api, proxlb_config, dry_run=dry_run())
     return requested
 
 
@@ -222,6 +227,9 @@ def reinstall_sigint() -> None:
         signal.getsignal(signal.SIGINT),
     )
 
+
+# The moves of the last 24 hours are still known by Proxmox after a restart.
+StorageActivity.restore_holds(proxmox_api, proxlb_config)
 
 while True:
 

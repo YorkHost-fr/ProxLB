@@ -154,7 +154,8 @@ class Guests:
                 ha_rules=guest_ha_rules,
                 affinity_groups=Tags.get_affinity_groups(guest_tags, guest_pools, guest_ha_rules, proxlb_config),
                 anti_affinity_groups=Tags.get_anti_affinity_groups(guest_tags, guest_pools, guest_ha_rules, proxlb_config),
-                ignore=Tags.get_ignore(guest_tags, name, proxlb_config),
+                ignore=(Tags.get_ignore(guest_tags, name, proxlb_config)
+                        or int(guest['vmid']) in proxlb_config.balancing.protected_guests),
                 node_relationships=Tags.get_node_relationships(guest_tags, nodes, guest_pools, guest_ha_rules, proxlb_config),
                 node_relationships_strict=Pools.get_pool_node_affinity_strictness(proxlb_config, guest_pools),
                 type=guest_type,

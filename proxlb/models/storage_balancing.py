@@ -20,7 +20,8 @@ __license__ = "GPL-3.0"
 
 import re
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
+from proxlb.models.move_history import MoveHistory
 from proxlb.models.storages import PROBLEM_STATUSES, Storages
 from proxlb.utils.config_parser import Config
 from proxlb.utils.helper import Helper
@@ -35,6 +36,9 @@ StorageConfig = Config.StorageBalancing
 logger = SystemdLogger()
 
 GIB = 1024 ** 3
+
+# Extra condition on a destination (see StorageActivity).
+Accept = Callable[[ProxLbData.Storage], bool]
 
 # Storage types on which fstrim cannot give anything back (thick provisioned).
 NO_TRIM_TYPES = {"lvm", "iscsi", "iscsidirect"}
@@ -171,7 +175,7 @@ class StorageBalancing:
 
     @staticmethod
     def _eligible(guest: ProxLbData.Guest, respect_planned_moves: bool) -> bool:
-        if guest.ignore or guest.lock:
+        if guest.ignore or guest.lock or MoveHistory.held(guest.id):
             return False
         if respect_planned_moves and guest.node_current != guest.node_target:
             # Already moved by the resource balancer in this run.
@@ -207,6 +211,8 @@ class StorageBalancing:
 
         for guest in proxlb_data.guests.values():
             if guest.type != GuestType.Vm or not guest.agent or guest.lock:
+                continue
+            if guest.id in proxlb_data.meta.balancing.protected_guests:
                 continue
             for volume in guest.volumes:
                 key = Storages.volume_storage_key(proxlb_data.storages, guest.node_current, volume.storage)
@@ -351,7 +357,8 @@ class StorageBalancing:
 
     @staticmethod
     def _try_disk_move(proxlb_data: ProxLbData, guest: ProxLbData.Guest, volume: ProxLbData.Guest.Volume,
-                       source: ProxLbData.Storage, reason: str = "") -> Optional[ProxLbData.StorageAction]:
+                       source: ProxLbData.Storage, reason: str = "",
+                       accept: Optional[Accept] = None) -> Optional[ProxLbData.StorageAction]:
         """
         Find a storage on the same node able to take the volume (VMs only:
         Proxmox cannot move the volume of a running container).
@@ -370,7 +377,7 @@ class StorageBalancing:
             return None
 
         node = guest.node_current
-        target = StorageBalancing._destination(proxlb_data, node, "images", source, volume.size)
+        target = StorageBalancing._destination(proxlb_data, node, "images", source, volume.size, accept)
         if target is None:
             return None
         reason = reason or StorageBalancing._reason(source)
@@ -404,7 +411,8 @@ class StorageBalancing:
 
     @staticmethod
     def _try_migrate(proxlb_data: ProxLbData, guest: ProxLbData.Guest,
-                     source: ProxLbData.Storage, reason: str = "") -> Optional[ProxLbData.StorageAction]:
+                     source: ProxLbData.Storage, reason: str = "",
+                     accept: Optional[Accept] = None) -> Optional[ProxLbData.StorageAction]:
         """
         Find another node with enough memory and a local storage able to hold
         all node-local volumes of the guest, honouring pinning and (anti-)affinity.
@@ -455,6 +463,8 @@ class StorageBalancing:
                     continue
                 if not StorageBalancing._receives(storage) or not StorageBalancing._fits(storage, size, config):
                     continue
+                if accept is not None and not accept(storage):
+                    continue
                 score = (cpu_ok, StorageBalancing._headroom(storage, size, config), -node.memory.used_percent)
                 if best is None or score > best[:3]:
                     best = (*score, node_name, storage)
@@ -488,7 +498,7 @@ class StorageBalancing:
 
     @staticmethod
     def _destination(proxlb_data: ProxLbData, node: str, content: str, source: ProxLbData.Storage,
-                     size: int) -> Optional[ProxLbData.Storage]:
+                     size: int, accept: Optional[Accept] = None) -> Optional[ProxLbData.Storage]:
         """Storage reachable from `node` that can take `size` bytes of `content`."""
         config = StorageBalancing._config(proxlb_data)
         destinations = [
@@ -498,6 +508,7 @@ class StorageBalancing:
             and content in s.content
             and StorageBalancing._receives(s)
             and StorageBalancing._fits(s, size, config)
+            and (accept is None or accept(s))
         ]
         if not destinations:
             return None
@@ -599,6 +610,12 @@ class StorageBalancing:
                     continue
                 if guest is not None and guest.ignore:
                     block(volid, "guest ignored by ProxLB (plb_ignore)")
+                    continue
+                if vmid in proxlb_data.meta.balancing.protected_guests:
+                    block(volid, "guest listed in balancing.protected_guests")
+                    continue
+                if MoveHistory.held(vmid):
+                    block(volid, "guest moved less than a day ago, retried later")
                     continue
                 lock = res.get("lock") or (guest.lock if guest is not None else None)
                 if lock:

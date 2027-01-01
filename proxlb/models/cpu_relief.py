@@ -87,6 +87,7 @@ class CpuRelief:
             and guest.type in balancing.balance_types
             and guest.node_target == guest.node_current
             and not MoveHistory.recently_relieved(guest.id, balancing.cpu_relief_cooldown_hours)
+            and not MoveHistory.held(guest.id)
             # Members of an affinity group only move together.
             and not any(guest.name in group.guests and len(group.guests) > 1
                         for group in proxlb_data.groups.affinity.values())

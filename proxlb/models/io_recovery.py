@@ -165,6 +165,9 @@ class IoRecovery:
         full_storages: set[str] = set()
         for vm in affected:
             label = f"VM {vm['name']} ({vm['vmid']}) on {vm['node']}"
+            if vm["vmid"] in proxlb_config.balancing.protected_guests:
+                logger.warning(f"IoRecovery: {label} is in balancing.protected_guests, not touching it.")
+                continue
             logger.critical(f"IoRecovery: {label} is in '{vm['qmpstatus']}' state.")
             if vm["lock"]:
                 logger.warning(f"IoRecovery: {label} holds lock '{vm['lock']}', not touching it.")
@@ -233,6 +236,8 @@ class IoRecovery:
                 except Exception:
                     continue
                 for vm in vms:
+                    if int(vm["vmid"]) in proxlb_config.balancing.protected_guests:
+                        continue
                     try:
                         config = dict(proxmox_api.nodes(node).qemu(vm["vmid"]).config.get())
                     except Exception:

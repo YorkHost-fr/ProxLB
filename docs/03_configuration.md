@@ -453,6 +453,25 @@ ProxLB escalates from the least to the most disruptive action and stops as soon 
 
 Every destination must stay below `target_max_percent` after the move and below `critical_percent` over the forecast horizon, and all planned moves are accounted for, so several moves never overcommit the same destination. Guests holding a lock (backup, snapshot, migration...) are skipped. Detached (`unusedN`) disks are listed by `--storage-report` but never deleted automatically.
 
+#### Saturated disks (activity)
+A disk may be at 100 % activity while it is far from full: every guest on it becomes slow. With `storage_balancing.activity`, ProxLB checks the disks every minute between two balancing runs:
+
+1. **Detection**: the utilisation of each disk comes from Zabbix (`vfs.dev.util[...]`, host named after the Proxmox node). A disk is saturated when at least 90 % of the samples of the last `activity_window_minutes` reach `activity_percent`.
+2. **Culprit**: the I/O counters of every running guest of the node are read twice, at least 5 minutes apart during the saturation. The guest causing the largest part of the traffic (average of its shares of bytes and operations) is the candidate. It must reach `activity_min_share_percent` and a real load.
+3. **Move**: its busiest disk goes to another storage of the node, or the guest is migrated, with the rules of the storage relief above (room, RAM, CPU, pinning, affinity).
+
+Guard rails:
+
+* the destination is a **local** storage, on disks at least as fast, whose utilisation is known and averages at most `activity_target_max_percent`. Shared storages (NFS...) are never used;
+* one move at a time in the whole cluster: nothing starts while any guest is being moved, whoever started it;
+* a guest moved less than `activity_cooldown_hours` ago is not moved again, neither here nor by the other automatic moves (except the evacuation of a node in maintenance). This survives a restart (Proxmox task logs);
+* locked guests, guests with snapshots, `plb_ignore` and `balancing.protected_guests` are left alone. If the busiest guest cannot be moved, no other one is moved instead;
+* missing samples, counters, tasks or configuration, a backup running on the node, a guest restarted meanwhile: nothing is moved.
+
+LVM, LVM-thin (one disk per volume group) and ZFS storages are linked to their disks automatically. Directories are not: list them in `activity_devices`. After a start, an event tells which storages are watched and which are not. Every move, refusal and loss of data is published as a `storage_activity` event on the control endpoint.
+
+Set `storage_balancing.activity: False` to switch it off: the file is reloaded without a restart.
+
 #### I/O error recovery
 When a storage fills up, QEMU pauses the affected VMs with the `io-error` status. With `io_error_recovery.enable`, a lightweight watchdog checks all running VMs every `interval` seconds between two balancing runs and after each run:
 
