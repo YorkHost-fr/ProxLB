@@ -11,6 +11,7 @@ __license__ = "GPL-3.0"
 
 
 import proxmoxer
+import re
 import time
 from proxlb.models.move_history import MoveHistory
 from proxlb.models.storages import Storages
@@ -32,6 +33,12 @@ if TYPE_CHECKING:
 GuestType = Config.GuestType
 
 logger = SystemdLogger()
+
+# Cloud-init drive in a VM configuration, e.g. 'ide2: local:vm-101-cloudinit,media=cdrom'.
+CLOUDINIT_DRIVE = re.compile(r"^(?:ide|sata|scsi)\d+: [^:,]+:(?:[^,]*/)?vm-\d+-cloudinit(?:\.\w+)?(?:,|$)")
+CLOUDINIT_RESERVE = 1024 ** 3  # free space required for it (4 MiB), with a wide margin
+# Storages able to hold a qcow2 image sent by a migration.
+FILE_STORAGES = {"dir", "nfs", "cifs", "cephfs", "glusterfs", "btrfs"}
 
 
 class InsufficientTargetStorageError(Exception):
@@ -441,10 +448,55 @@ class Balancing:
         return str(target_storage["storage"])
 
     @staticmethod
-    def _migration_storage(proxmox_api: ProxmoxApi, proxlb_data: ProxLbData, guest: ProxLbData.Guest,
-                           content: str) -> tuple[Optional[str], int]:
+    def _cloudinit_option(proxmox_api: ProxmoxApi, storages: dict[str, ProxLbData.Storage],
+                          guest: ProxLbData.Guest, default: Optional[str]) -> Optional[str]:
         """
-        Target storage of a migration and the bytes it receives.
+        Target storage option of a VM migration with its cloud-init drive
+        handled apart: Proxmox copies this small image (4 MiB) like a local
+        disk, but refuses the whole migration when its storage does not exist on
+        the target node, or cannot take its format (qcow2 to LVM).
+
+        The drive goes to, in this order: the storage with the same name on the
+        target node; the shared storage already holding the disks of the VM; any
+        other storage of the target node able to take it.
+        """
+        try:
+            config = proxmox_api.nodes(guest.node_current).qemu(guest.id).config.get()
+        except Exception as exc:
+            logger.warning(f"Balancing: could not read the configuration of {guest.name} ({exc}).")
+            return default
+        volid = next((raw.split(",")[0] for key, raw in (config if isinstance(config, dict) else {}).items()
+                      if isinstance(raw, str) and CLOUDINIT_DRIVE.match(f"{key}: {raw}")), None)
+        if volid is None:
+            return default
+        source = volid.split(":", 1)[0]
+        key = Storages.volume_storage_key(storages, guest.node_current, source)
+        if key is None or storages[key].shared or any(v.storage == source for v in guest.volumes):
+            # Shared: stays there. Next to local disks: follows them.
+            return default
+
+        qcow2 = volid.endswith(".qcow2")
+        usable = [s for s in storages.values()
+                  if guest.node_target in (s.nodes if s.shared else [s.node]) and s.active and s.status != "inactive"
+                  and s.role not in ("excluded", "drain") and "images" in s.content
+                  and s.avail > CLOUDINIT_RESERVE and (not qcow2 or s.type in FILE_STORAGES)]
+        own = {v.storage for v in guest.volumes}
+        choice = (next((s for s in usable if s.name == source), None)
+                  or next((s for s in usable if s.shared and s.name in own), None)
+                  or next((s for s in usable if s.name == default), None)
+                  or max((s for s in usable if not s.shared and not s.role), key=lambda s: s.avail, default=None))
+        if choice is None:
+            return default
+        if choice.name == (default or source):
+            return default
+        return f"{default + ',' if default else ''}{source}:{choice.name}"
+
+    @staticmethod
+    def _migration_storage(proxmox_api: ProxmoxApi, proxlb_data: ProxLbData, guest: ProxLbData.Guest,
+                           content: str) -> tuple[Optional[str], Optional[str], int]:
+        """
+        Target storage of a migration: (option for Proxmox, storage receiving the
+        local disks, bytes it receives).
 
         Proxmox leaves the disks on a shared storage (NFS...) where they are and
         only copies the local ones: the shared disks need no room on the target,
@@ -456,6 +508,7 @@ class Balancing:
         """
         required_bytes = int(guest.disk.total or 0)
         shared: set[str] = set()
+        storages: dict[str, ProxLbData.Storage] = {}
         if guest.volumes:
             storages = proxlb_data.storages or Storages.get_storages(
                 proxmox_api, [guest.node_current, guest.node_target], proxlb_data.meta.storage_balancing,
@@ -470,14 +523,18 @@ class Balancing:
                 shared.add(volume.storage)
         if shared:
             required_bytes = sum(v.size for v in guest.volumes if v.storage not in shared)
+        target: Optional[str] = None
         try:
-            return Balancing._resolve_target_storage(
-                proxmox_api, proxlb_data, guest.node_target, content, required_bytes,
-                preferred=guest.target_storage), required_bytes
+            target = Balancing._resolve_target_storage(
+                proxmox_api, proxlb_data, guest.node_target, content, required_bytes, preferred=guest.target_storage)
         except InsufficientTargetStorageError:
-            if shared and required_bytes == 0:
-                return None, 0  # nothing to copy
-            raise
+            if not shared or required_bytes:
+                raise
+            # Nothing to copy, except perhaps the cloud-init drive.
+        option = target
+        if guest.volumes and guest.type == GuestType.Vm:
+            option = Balancing._cloudinit_option(proxmox_api, storages, guest, target)
+        return option, target, required_bytes
 
     @staticmethod
     def _exec_rebalancing_vm(proxmox_api: ProxmoxApi, proxlb_data: ProxLbData, guest_name: str) -> Optional[str]:
@@ -518,7 +575,7 @@ class Balancing:
         # hold its disk, preventing disk-full / IO errors from overcommit.
         # Disks on a shared storage stay there.
         try:
-            target_storage, required_bytes = Balancing._migration_storage(
+            storage_option, target_storage, required_bytes = Balancing._migration_storage(
                 proxmox_api, proxlb_data, proxlb_data.guests[guest_name], "images")
         except InsufficientTargetStorageError as storage_error:
             logger.warning(
@@ -526,8 +583,8 @@ class Balancing:
                 f"{guest_node_target}: {storage_error}")
             logger.debug("Finished: _exec_rebalancing_vm.")
             return None
-        if target_storage:
-            migration_options['targetstorage'] = target_storage
+        if storage_option:
+            migration_options['targetstorage'] = storage_option
 
         try:
             logger.info(
@@ -579,7 +636,7 @@ class Balancing:
         # storage can safely hold its disk.
         # Disks on a shared storage stay there.
         try:
-            target_storage, required_bytes = Balancing._migration_storage(
+            storage_option, target_storage, required_bytes = Balancing._migration_storage(
                 proxmox_api, proxlb_data, proxlb_data.guests[guest_name], "rootdir")
         except InsufficientTargetStorageError as storage_error:
             logger.warning(
@@ -587,8 +644,8 @@ class Balancing:
                 f"{guest_node_target}: {storage_error}")
             logger.debug("Finished: _exec_rebalancing_ct.")
             return None
-        if target_storage:
-            ct_migration_options['target-storage'] = target_storage
+        if storage_option:
+            ct_migration_options['target-storage'] = storage_option
 
         try:
             logger.info(
