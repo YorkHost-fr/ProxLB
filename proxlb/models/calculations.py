@@ -1109,6 +1109,8 @@ class Calculations:
           'memory' method fills a node with free RAM but a saturated CPU;
         * cpu_target_max_load: the load average per thread is at the limit;
         * the bridge of the guest does not exist on the node (it would not start);
+        * a shared storage of its disks is not available on the node (Proxmox
+          never copies these disks);
         * the last migrations of the guest failed (see MoveHistory).
 
         With relaxed, the CPU ceiling is cpu_target_relaxed_percent for the
@@ -1127,6 +1129,11 @@ class Calculations:
             absent = (guest.bridges & source.bridges) - node.bridges
             if absent:
                 return f"no network bridge {', '.join(sorted(absent))} on the node"
+        for volume in guest.volumes:
+            shared = proxlb_data.storages.get(f"shared::{volume.storage}")
+            if (shared is not None and node_name not in shared.nodes
+                    and f"{guest.node_current}::{volume.storage}" not in proxlb_data.storages):
+                return f"shared storage {volume.storage} is not available on the node"
         if ignore_ceiling:
             return None
         failed = MoveHistory.refusal(guest.id, guest.node_current)

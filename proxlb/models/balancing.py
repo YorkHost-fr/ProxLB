@@ -13,6 +13,7 @@ __license__ = "GPL-3.0"
 import proxmoxer
 import time
 from proxlb.models.move_history import MoveHistory
+from proxlb.models.storages import Storages
 from proxlb.utils.helper import Helper, NodeUnavailableError
 from proxlb.utils.logger import SystemdLogger
 from proxlb.utils.proxmox_api import ProxmoxApi
@@ -440,6 +441,45 @@ class Balancing:
         return str(target_storage["storage"])
 
     @staticmethod
+    def _migration_storage(proxmox_api: ProxmoxApi, proxlb_data: ProxLbData, guest: ProxLbData.Guest,
+                           content: str) -> tuple[Optional[str], int]:
+        """
+        Target storage of a migration and the bytes it receives.
+
+        Proxmox leaves the disks on a shared storage (NFS...) where they are and
+        only copies the local ones: the shared disks need no room on the target,
+        but their storage must be available there.
+
+        Raises:
+            InsufficientTargetStorageError: See _resolve_target_storage; also
+                when a shared storage of the guest is missing on the target node.
+        """
+        required_bytes = int(guest.disk.total or 0)
+        shared: set[str] = set()
+        if guest.volumes:
+            storages = proxlb_data.storages or Storages.get_storages(
+                proxmox_api, [guest.node_current, guest.node_target], proxlb_data.meta.storage_balancing,
+                with_forecast=False)
+            for volume in guest.volumes:
+                key = Storages.volume_storage_key(storages, guest.node_current, volume.storage)
+                if key is None or not storages[key].shared:
+                    continue
+                if guest.node_target not in storages[key].nodes:
+                    raise InsufficientTargetStorageError(
+                        f"shared storage '{volume.storage}' is not available on node {guest.node_target}")
+                shared.add(volume.storage)
+        if shared:
+            required_bytes = sum(v.size for v in guest.volumes if v.storage not in shared)
+        try:
+            return Balancing._resolve_target_storage(
+                proxmox_api, proxlb_data, guest.node_target, content, required_bytes,
+                preferred=guest.target_storage), required_bytes
+        except InsufficientTargetStorageError:
+            if shared and required_bytes == 0:
+                return None, 0  # nothing to copy
+            raise
+
+    @staticmethod
     def _exec_rebalancing_vm(proxmox_api: ProxmoxApi, proxlb_data: ProxLbData, guest_name: str) -> Optional[str]:
         """
         Executes the rebalancing of a virtual machine (VM) to a new node within the cluster.
@@ -476,11 +516,10 @@ class Balancing:
         # the target node. Remap to a suitable target storage when configured.
         # The capacity guard skips this guest if no target storage can safely
         # hold its disk, preventing disk-full / IO errors from overcommit.
-        required_bytes = int(proxlb_data.guests[guest_name].disk.total or 0)
+        # Disks on a shared storage stay there.
         try:
-            target_storage = Balancing._resolve_target_storage(
-                proxmox_api, proxlb_data, guest_node_target, "images", required_bytes,
-                preferred=proxlb_data.guests[guest_name].target_storage)
+            target_storage, required_bytes = Balancing._migration_storage(
+                proxmox_api, proxlb_data, proxlb_data.guests[guest_name], "images")
         except InsufficientTargetStorageError as storage_error:
             logger.warning(
                 f"Balancing: Skipping migration of VM guest {guest_name} to "
@@ -538,11 +577,10 @@ class Balancing:
         # Note: LXC migration uses 'target-storage' (hyphenated) where QEMU uses
         # 'targetstorage'. The capacity guard skips this guest if no target
         # storage can safely hold its disk.
-        required_bytes = int(proxlb_data.guests[guest_name].disk.total or 0)
+        # Disks on a shared storage stay there.
         try:
-            target_storage = Balancing._resolve_target_storage(
-                proxmox_api, proxlb_data, guest_node_target, "rootdir", required_bytes,
-                preferred=proxlb_data.guests[guest_name].target_storage)
+            target_storage, required_bytes = Balancing._migration_storage(
+                proxmox_api, proxlb_data, proxlb_data.guests[guest_name], "rootdir")
         except InsufficientTargetStorageError as storage_error:
             logger.warning(
                 f"Balancing: Skipping migration of CT guest {guest_name} to "
