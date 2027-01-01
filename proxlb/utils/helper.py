@@ -166,7 +166,8 @@ class Helper:
         """
         Checks if the daemon mode is active and handles the scheduling accordingly.
 
-        When a `watchdog` callback is given and I/O-error recovery is enabled,
+        When a `watchdog` callback is given and I/O-error recovery (or the
+        relief of saturated disks, storage_balancing.activity) is enabled,
         the wait until the next balancing run is split into intervals of
         io_error_recovery.interval seconds and the watchdog runs after each one.
         When the watchdog returns True the wait ends early so the next
@@ -186,7 +187,9 @@ class Helper:
             remaining = float(proxlb_config.service.schedule.seconds)
             ControlState.update(next_run_at=time.time() + remaining)
             interval = proxlb_config.io_error_recovery.interval if (
-                watchdog is not None and proxlb_config.io_error_recovery.enable) else 0
+                watchdog is not None and (
+                    proxlb_config.io_error_recovery.enable
+                    or (proxlb_config.storage_balancing.enable and proxlb_config.storage_balancing.activity))) else 0
             since_watchdog = 0.0
             # Sleep in short ticks so a reload (SIGHUP) or a run requested from
             # the control endpoint starts the next run without waiting.

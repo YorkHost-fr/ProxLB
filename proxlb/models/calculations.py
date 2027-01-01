@@ -520,9 +520,10 @@ class Calculations:
                     if proxlb_data.guests[guest_name].node_target != proxlb_data.guests[guest_name].node_current:
                         continue
 
-                    if MoveHistory.recently_relieved(
-                            proxlb_data.guests[guest_name].id, proxlb_data.meta.balancing.cpu_relief_cooldown_hours):
-                        logger.debug(f"{guest_name} was moved to relieve a CPU recently: left alone.")
+                    guest_id = proxlb_data.guests[guest_name].id
+                    if MoveHistory.held(guest_id) or MoveHistory.recently_relieved(
+                            guest_id, proxlb_data.meta.balancing.cpu_relief_cooldown_hours):
+                        logger.debug(f"{guest_name} was moved to relieve a CPU or a disk recently: left alone.")
                         continue
 
                     # Stop moving guests if the source node is no longer the most loaded
@@ -619,7 +620,7 @@ class Calculations:
         for guest in movable:
             if len(planned) >= limit:
                 break
-            if guest.ignore or guest.lock or guest.type not in balancing.balance_types:
+            if guest.ignore or guest.lock or guest.type not in balancing.balance_types or MoveHistory.held(guest.id):
                 continue
             balancing.balance_next_guest = guest.name
             Calculations.get_most_free_node(proxlb_data, guest_name=guest.name)

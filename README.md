@@ -373,6 +373,8 @@ The following options can be set in the configuration file `proxlb.yaml`:
 |  | `PROXLB_CPU_VENDOR` |  |  | `Str` | Sets `proxmox_cluster.cpu_vendor` (instance identity set by the deployment). |
 |  | `PROXLB_PARALLEL_JOBS` |  |  | `Int` | Concurrent migrations and disk moves (`balancing.parallel`/`parallel_jobs`, `storage_balancing.parallel_moves`). |
 |  | `PROXLB_IGNORE_NODES` / `PROXLB_NO_TARGET_NODES` / `PROXLB_NO_TARGET_STORAGES` |  |  | `Str` | Comma separated entries added to the matching lists of the configuration file. |
+|  | `PROXLB_STORAGE_ACTIVITY` |  |  | `Bool` | Default of `storage_balancing.activity` (the configuration file wins). |
+|  | `PROXLB_PROTECTED_GUESTS` |  |  | `Str` | Comma separated guest ids added to `balancing.protected_guests`: never touched by ProxLB (no move, fstrim nor resume). |
 |  | `PROXLB_API_HOSTS` / `PROXLB_API_USER` / `PROXLB_API_PASS` / `PROXLB_API_TOKEN_ID` / `PROXLB_API_TOKEN_SECRET` |  |  | `Str` | Override the `proxmox_api` hosts (comma separated) and credentials, so secrets stay out of the config file. |
 |  | `PROXLB_CONTROL_TOKEN` |  |  | `Str` | Bearer token of the control endpoint. |
 | `storage_balancing` |  |  |  |  |  |
@@ -395,6 +397,13 @@ The following options can be set in the configuration file `proxlb.yaml`:
 |  | max_move_time |  | 7200 | `Int` | Seconds after which a disk move is reported as timed out. |
 |  | bwlimit |  |  | `Int` | Optional bandwidth limit for disk moves in KiB/s. |
 |  | exclude_storages |  | [] | `List` | Storages never touched by the storage balancer: `<storage>` (every node), `<node>::<storage>` or `shared::<storage>`. |
+|  | activity |  | False | `Bool` | Relieve the disks saturated in activity (I/O), whatever their fill level. Needs `enable` and Zabbix (`ZABBIX_URL`, `ZABBIX_API_TOKEN` or `ZABBIX_USER` / `ZABBIX_PASSWORD`). See [Saturated disks](docs/03_configuration.md#saturated-disks-activity). |
+|  | activity_percent / activity_window_minutes |  | 95 / 20 | `Float` / `Int` | A disk is saturated when 90 % of the samples of the window reach this utilisation. |
+|  | activity_target_max_percent |  | 40 | `Float` | Highest average utilisation of a destination over the window. |
+|  | activity_min_share_percent |  | 30 | `Float` | Smallest share of the load of the disk a guest must cause to be moved. |
+|  | activity_min_mib_per_second / activity_min_iops |  | 5 / 100 | `Float` | Smallest load of that guest (one of the two is enough). |
+|  | activity_cooldown_hours |  | 24 | `Float` | A guest moved for this reason is not moved again before this delay. |
+|  | activity_devices |  | {} | `Dict` | Disks of the storages that Proxmox cannot tell (directories): `{'<node>::<storage>': ['sdb']}`. |
 | `proxmox_cluster` | cpu_vendor |  | None | `Str` | `intel` or `amd`: only manage the nodes whose CPU (Proxmox API) is of this vendor. New nodes are picked up automatically, nodes with an unknown CPU are ignored. Run one instance per vendor (live migration between Intel and AMD fails). |
 |  | no_target_storages |  | [] | `List` | Exception: storages monitored and relieved but never a destination of a disk move / migration (same patterns). |
 | `decommission` | nodes |  | [] | `List` | Nodes to empty progressively: never a target, guests migrated away (RAM ceiling, inflow and storage checks apply). |

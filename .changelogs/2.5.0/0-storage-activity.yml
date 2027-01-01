@@ -1,0 +1,3 @@
+added:
+  - Add storage_balancing.activity (PROXLB_STORAGE_ACTIVITY) - move the guest loading a disk saturated in activity to a quiet local storage, using the disk utilisation of Zabbix (@yorkhost-fr).
+  - Add balancing.protected_guests (PROXLB_PROTECTED_GUESTS) - ids of guests ProxLB never touches (@yorkhost-fr).

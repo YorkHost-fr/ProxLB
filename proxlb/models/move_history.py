@@ -6,6 +6,9 @@ Memory of the migrations ProxLB ran, kept between two runs (lost on restart).
   retried at every run (YorkHost: VM 39709, 20 failures in three weeks).
 * A guest moved to relieve a CPU is left alone for a while: the RAM balancer
   would otherwise move it back at the next run.
+* A guest moved away from a saturated disk is held: no automatic move of this
+  guest (balancing, CPU or storage relief, decommissioning) for a day. Only the
+  evacuation of a node in maintenance still moves it.
 """
 
 __copyright__ = "Copyright (C) 2026 YorkHost"
@@ -30,6 +33,8 @@ class MoveHistory:
 
     _failures: dict[int, 'MoveHistory.Failure'] = {}
     _relief_moves: dict[int, float] = {}
+    # guest id -> end of its hold (time.time()).
+    _holds: dict[int, float] = {}
     # Runs requested in a row to follow up on CPU relief.
     follow_ups: int = 0
 
@@ -37,6 +42,7 @@ class MoveHistory:
     def reset(cls) -> None:
         cls._failures = {}
         cls._relief_moves = {}
+        cls._holds = {}
         cls.follow_ups = 0
 
     @classmethod
@@ -77,3 +83,12 @@ class MoveHistory:
             return False
         now = time.time() if now is None else now
         return now - moved < hours * 3600
+
+    @classmethod
+    def hold(cls, guest_id: int, until: float) -> None:
+        cls._holds[guest_id] = max(until, cls._holds.get(guest_id, 0.0))
+
+    @classmethod
+    def held(cls, guest_id: int, now: Optional[float] = None) -> bool:
+        now = time.time() if now is None else now
+        return now < cls._holds.get(guest_id, 0.0)

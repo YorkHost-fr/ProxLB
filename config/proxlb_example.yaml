@@ -145,6 +145,13 @@ storage_balancing:
   # '<storage>' (every node), '<node>::<storage>' or 'shared::<storage>'.
   exclude_storages: []      # fully ignored
   no_target_storages: []    # monitored / relieved, but never a destination
+  # Disks saturated in activity (I/O), even if they are not full: move the guest
+  # loading them the most to a quiet local storage. Needs Zabbix (ZABBIX_URL,
+  # ZABBIX_API_TOKEN). Set to False to switch it off.
+  activity: False
+  # activity_percent: 95              # Saturated at this utilisation...
+  # activity_window_minutes: 20       # ...for that long
+  # activity_target_max_percent: 40   # Destination: quieter than this
 
 # Automatic recovery of VMs paused by an I/O error (e.g. full thin pool).
 # Space is freed first; a VM is only resumed once its storages have room again.
